@@ -39,6 +39,17 @@ const schema = z.object({
   ANYAPI_OAUTH_CLIENT_ID: optional(z.string()),
   ANYAPI_HOUSE_API_KEY: optional(z.string()),
 
+  /**
+   * Surplus Intelligence (https://surplusintelligence.ai): when set, structured
+   * LLM calls route through Surplus first at marketplace discounts, falling back
+   * to OpenRouter if configured. Set SURPLUS_JEV_MODEL too (e.g. `jev-1.14` or
+   * `gpt-6-luna-decisions`) to also route /v1/decisions through Surplus.
+   */
+  SURPLUS_API_KEY: optional(z.string()),
+  SURPLUS_BASE_URL: baseUrl("https://api.surplusintelligence.ai"),
+  SURPLUS_MODEL: z.preprocess(blankIsAbsent, z.string().default("muse-spark-1.3-contributor")),
+  SURPLUS_JEV_MODEL: optional(z.string()),
+
   OPENROUTER_API_KEY: optional(z.string()),
   OPENROUTER_MODEL: z.preprocess(
     blankIsAbsent,
@@ -46,9 +57,10 @@ const schema = z.object({
   ),
 
   /**
-   * TypeSafe's Jev judges every candidate the scan reads: through Vercel's AI
-   * Gateway when its key is set, through OpenRouter when it is not or when the
-   * Gateway fails. See src/lib/jev.ts.
+   * TypeSafe's Jev judges every candidate the scan reads: through Surplus
+   * Intelligence when SURPLUS_API_KEY is set, then Vercel's AI Gateway when
+   * AI_GATEWAY_API_KEY is set, and OpenRouter when neither is configured or
+   * the earlier route fails. See src/lib/jev.ts.
    */
   AI_GATEWAY_API_KEY: optional(z.string()),
   JEV_GATEWAY_MODEL: z.preprocess(blankIsAbsent, z.string().default("typesafe-ai/jev")),

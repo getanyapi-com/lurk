@@ -1,6 +1,7 @@
 import { and, asc, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { jobs } from "@/db/schema";
+import { config } from "@/lib/config";
 import { enqueueOnce } from "./enqueue";
 import { HEARTBEAT_MS, LEASE_MS } from "./lease";
 import { handlerFor, nextRunAt, type Job } from "./registry";
@@ -54,16 +55,25 @@ export const ATTENDED_KINDS = [
 export const ATTENDED_FOR_MS = 24 * 60 * 60 * 1000;
 
 /**
- * A project is attended when it can alert somebody, or its owner opened the
- * app or called the API inside the window. Without an alert channel a scan
- * nobody reads buys nothing, so it waits for the next visit.
+ * How long a free-tier project with an alert channel keeps running routine jobs
+ * without a visit or API call. Connected-wallet projects (which pay their own
+ * AnyAPI calls) and self-hosted instances run unattended alerts indefinitely;
+ * abandoned free signups stop burning the house key after two weeks.
+ */
+export const ALERT_ATTENDED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
+
+/**
+ * A project is attended when its owner opened the app or called the API inside
+ * the 24h window, or when it has an alert channel and is either self-hosted,
+ * wallet-funded, or visited within ALERT_ATTENDED_FOR_MS.
  */
 function attendedOrUnheld(now: Date) {
   const since = new Date(now.getTime() - ATTENDED_FOR_MS).toISOString();
+  const alertSince = new Date(now.getTime() - ALERT_ATTENDED_FOR_MS).toISOString();
+  const selfHosted = config().SELF_HOSTED;
   return sql`(
     ${notInArray(jobs.kind, ATTENDED_KINDS)}
     or ${jobs.projectId} is null
-    or exists (select 1 from alerts a where a.project_id = ${jobs.projectId})
     or exists (
       select 1 from projects p join users u on u.id = p.user_id
       where p.id = ${jobs.projectId}
@@ -72,6 +82,18 @@ function attendedOrUnheld(now: Date) {
           or exists (
             select 1 from api_keys k
             where k.user_id = u.id and k.last_used_at >= ${since}::timestamptz
+          )
+          or (
+            exists (select 1 from alerts a where a.project_id = p.id)
+            and (
+              ${selfHosted}
+              or exists (select 1 from wallet_connections w where w.user_id = u.id)
+              or u.last_seen_at >= ${alertSince}::timestamptz
+              or exists (
+                select 1 from api_keys k
+                where k.user_id = u.id and k.last_used_at >= ${alertSince}::timestamptz
+              )
+            )
           )
         )
     )

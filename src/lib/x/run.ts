@@ -6,6 +6,7 @@ import { enqueueOnce, writeProgress } from "@/jobs/enqueue";
 import { projectHasAlertChannel } from "@/lib/alerts/channels";
 import { clientForUser } from "@/lib/anyapi";
 import { config } from "@/lib/config";
+import { llmConfigured } from "@/lib/llm";
 import { inFlight } from "@/lib/inFlight";
 import { parseScoring } from "@/lib/scoring/weights";
 import { LlmCapReachedError } from "@/lib/llm";
@@ -540,7 +541,7 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
   // Worth-a-reply needs a product described well enough to tell its case from
   // its topic (vaguely described products were 13 of 13 noise on Reddit), and
   // a model key: without one every candidate would buy a bio and then fail.
-  const replies = config().X_REPLIES && Boolean(product.brief) && Boolean(config().OPENROUTER_API_KEY);
+  const replies = config().X_REPLIES && Boolean(product.brief) && llmConfigured();
   await expireStale(projectId, now);
   // A quiet product is checked weekly, so each check reads the whole week since the last.
   const quietBefore = await xQuiet(projectId, now);

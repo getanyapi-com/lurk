@@ -150,6 +150,7 @@ describeDb("the X pipeline against a database", () => {
     // The local .env is self-hosted, which has no caps; these tests are about the hosted tiers.
     process.env.SELF_HOSTED = "false";
     // Replies need a model key; tests that want them set it (the model itself is mocked).
+    delete process.env.SURPLUS_API_KEY;
     delete process.env.OPENROUTER_API_KEY;
     // Pin what these tests depend on: the persistent test database carries every
     // earlier run's spend, which a $5 X cap would eventually refuse.

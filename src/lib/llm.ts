@@ -98,12 +98,18 @@ const REASONING_EFFORT = "low";
  */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 
-/** Raised when the instance has no OpenRouter key, so nothing can be scored. */
+/** Raised when the instance has neither a Surplus nor an OpenRouter key, so nothing can be scored. */
 export class LlmNotConfiguredError extends Error {
   constructor() {
-    super("Set OPENROUTER_API_KEY to let this instance score leads.");
+    super("Set SURPLUS_API_KEY or OPENROUTER_API_KEY to let this instance score leads.");
     this.name = "LlmNotConfiguredError";
   }
+}
+
+/** Whether at least one structured-model key is configured. */
+export function llmConfigured(): boolean {
+  const { SURPLUS_API_KEY, OPENROUTER_API_KEY } = config();
+  return Boolean(SURPLUS_API_KEY || OPENROUTER_API_KEY);
 }
 
 /** Refuses any model call once today's house spend, muse and Jev together, is at the cap. */
@@ -246,30 +252,102 @@ function isSchemaFailure(error: unknown): boolean {
 }
 
 /**
+ * Surplus Intelligence reports the exact buyer charge on non-streamed responses
+ * as microdollars in `x-si-buyer-cost-micro` (1 USD = 1_000_000 microdollars).
+ */
+function microUsd(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value / 1_000_000 : null;
+}
+
+/**
  * One structured language model call, billed to the house and recorded in
  * llm_usage: the daily cap and the Data usage screen both read that one table.
  * Every call writes a row, the failures included, so "what did this scan cost
  * and did it answer" is a query and never a rerun.
+ *
+ * When SURPLUS_API_KEY is set, Surplus Intelligence answers first at
+ * marketplace rates; on transport, upstream, or malformed seller output errors,
+ * OpenRouter answers if OPENROUTER_API_KEY is also configured.
  */
 export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
-  const { OPENROUTER_API_KEY, OPENROUTER_MODEL } = config();
-  if (!OPENROUTER_API_KEY) {
+  const { SURPLUS_API_KEY, SURPLUS_BASE_URL, SURPLUS_MODEL, OPENROUTER_API_KEY, OPENROUTER_MODEL } =
+    config();
+  if (!SURPLUS_API_KEY && !OPENROUTER_API_KEY) {
     throw new LlmNotConfiguredError();
   }
   await assertUnderLlmCap();
-  const openrouter = createOpenRouter({ apiKey: OPENROUTER_API_KEY });
+  if (SURPLUS_API_KEY) {
+    try {
+      return await runStructured(call, {
+        apiKey: SURPLUS_API_KEY,
+        baseURL: `${SURPLUS_BASE_URL}/v1`,
+        model: SURPLUS_MODEL,
+        defaultProvider: "surplus",
+        captureSurplusHeaders: true,
+      });
+    } catch (error) {
+      if (!OPENROUTER_API_KEY) {
+        throw error;
+      }
+      console.warn(
+        `[llm] Surplus failed, asking OpenRouter: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+  return runStructured(call, {
+    apiKey: OPENROUTER_API_KEY!,
+    model: OPENROUTER_MODEL,
+    defaultProvider: null,
+    captureSurplusHeaders: false,
+  });
+}
+
+async function runStructured<T>(
+  call: LlmCall<T>,
+  route: {
+    apiKey: string;
+    baseURL?: string;
+    model: string;
+    defaultProvider: string | null;
+    captureSurplusHeaders: boolean;
+  },
+): Promise<T> {
+  let surplusCostUsd: number | null = null;
+  let surplusProvider: string | null = null;
+  const openrouter = createOpenRouter({
+    apiKey: route.apiKey,
+    ...(route.baseURL ? { baseURL: route.baseURL } : {}),
+    ...(route.captureSurplusHeaders
+      ? {
+          fetch: async (input, init) => {
+            const response = await fetch(input, init);
+            surplusCostUsd = microUsd(response.headers.get("x-si-buyer-cost-micro"));
+            const upstream = response.headers.get("x-si-provider");
+            surplusProvider = upstream ? `surplus:${upstream}` : null;
+            return response;
+          },
+        }
+      : {}),
+  });
   const startedAt = Date.now();
   let result;
   try {
-    result = await withCallTimeout((abortSignal) =>
-      generateObject({
-        model: openrouter.chat(OPENROUTER_MODEL, { usage: { include: true } }),
-        schema: call.schema,
-        system: call.system,
-        prompt: call.prompt,
-        providerOptions: { openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } } },
-        abortSignal,
-      }),
+    result = await withCallTimeout(
+      (abortSignal) =>
+        generateObject({
+          model: openrouter.chat(route.model, { usage: { include: true } }),
+          schema: call.schema,
+          system: call.system,
+          prompt: call.prompt,
+          providerOptions: {
+            openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } },
+          },
+          abortSignal,
+        }),
       call.timeoutMs,
     );
   } catch (error) {
@@ -277,10 +355,10 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
     await record(call as LlmCall<unknown>, {
       inputTokens: spent.input,
       outputTokens: spent.output,
-      billedUsd: null,
+      billedUsd: surplusCostUsd,
       reasoningTokens: spent.reasoning,
-      model: OPENROUTER_MODEL,
-      provider: null,
+      model: route.model,
+      provider: surplusProvider ?? route.defaultProvider,
       latencyMs: Date.now() - startedAt,
       finishReason: error instanceof Error ? error.name : null,
       schemaFailed: isSchemaFailure(error),
@@ -292,10 +370,10 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
   await record(call as LlmCall<unknown>, {
     inputTokens: result.usage.inputTokens ?? 0,
     outputTokens: result.usage.outputTokens ?? 0,
-    billedUsd: billedOf(result.providerMetadata),
+    billedUsd: surplusCostUsd ?? billedOf(result.providerMetadata),
     reasoningTokens: result.usage.outputTokenDetails.reasoningTokens ?? null,
-    model: result.response?.modelId ?? OPENROUTER_MODEL,
-    provider: providerOf(result.providerMetadata),
+    model: result.response?.modelId ?? route.model,
+    provider: surplusProvider ?? providerOf(result.providerMetadata) ?? route.defaultProvider,
     latencyMs: Date.now() - startedAt,
     finishReason: result.finishReason ?? null,
     schemaFailed: false,
