@@ -1,3 +1,4 @@
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { NoObjectGeneratedError, TypeValidationError, generateObject } from "ai";
 import type { z } from "zod";
@@ -284,12 +285,10 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
   await assertUnderLlmCap();
   if (SURPLUS_API_KEY) {
     try {
-      return await runStructured(call, {
+      return await runSurplusStructured(call, {
         apiKey: SURPLUS_API_KEY,
         baseURL: `${SURPLUS_BASE_URL}/v1`,
         model: SURPLUS_MODEL,
-        defaultProvider: "surplus",
-        captureSurplusHeaders: true,
       });
     } catch (error) {
       if (!OPENROUTER_API_KEY) {
@@ -300,40 +299,30 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
       );
     }
   }
-  return runStructured(call, {
+  return runOpenRouterStructured(call, {
     apiKey: OPENROUTER_API_KEY!,
     model: OPENROUTER_MODEL,
-    defaultProvider: null,
-    captureSurplusHeaders: false,
   });
 }
 
-async function runStructured<T>(
+async function runSurplusStructured<T>(
   call: LlmCall<T>,
-  route: {
-    apiKey: string;
-    baseURL?: string;
-    model: string;
-    defaultProvider: string | null;
-    captureSurplusHeaders: boolean;
-  },
+  route: { apiKey: string; baseURL: string; model: string },
 ): Promise<T> {
   let surplusCostUsd: number | null = null;
   let surplusProvider: string | null = null;
-  const openrouter = createOpenRouter({
+  const surplus = createOpenAICompatible({
+    name: "surplus",
     apiKey: route.apiKey,
-    ...(route.baseURL ? { baseURL: route.baseURL } : {}),
-    ...(route.captureSurplusHeaders
-      ? {
-          fetch: async (input, init) => {
-            const response = await fetch(input, init);
-            surplusCostUsd = microUsd(response.headers.get("x-si-buyer-cost-micro"));
-            const upstream = response.headers.get("x-si-provider");
-            surplusProvider = upstream ? `surplus:${upstream}` : null;
-            return response;
-          },
-        }
-      : {}),
+    baseURL: route.baseURL,
+    supportsStructuredOutputs: true,
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      surplusCostUsd = microUsd(response.headers.get("x-si-buyer-cost-micro"));
+      const upstream = response.headers.get("x-si-provider");
+      surplusProvider = upstream ? `surplus:${upstream}` : null;
+      return response;
+    },
   });
   const requestedEffort = call.effort ?? REASONING_EFFORT;
   const effort =
@@ -344,15 +333,12 @@ async function runStructured<T>(
     result = await withCallTimeout(
       (abortSignal) =>
         generateObject({
-          model: route.captureSurplusHeaders
-            ? openrouter.chat(route.model)
-            : openrouter.chat(route.model, { usage: { include: true } }),
+          model: surplus.chatModel(route.model),
+          output: "object",
           schema: call.schema,
           system: call.system,
           prompt: call.prompt,
-          providerOptions: {
-            openrouter: { reasoning: { effort } },
-          },
+          providerOptions: { surplus: { reasoningEffort: effort } },
           abortSignal,
         }),
       call.timeoutMs,
@@ -365,7 +351,7 @@ async function runStructured<T>(
       billedUsd: surplusCostUsd,
       reasoningTokens: spent.reasoning,
       model: route.model,
-      provider: surplusProvider ?? route.defaultProvider,
+      provider: surplusProvider ?? "surplus",
       latencyMs: Date.now() - startedAt,
       finishReason: error instanceof Error ? error.name : null,
       schemaFailed: isSchemaFailure(error),
@@ -377,10 +363,64 @@ async function runStructured<T>(
   await record(call as LlmCall<unknown>, {
     inputTokens: result.usage.inputTokens ?? 0,
     outputTokens: result.usage.outputTokens ?? 0,
-    billedUsd: surplusCostUsd ?? billedOf(result.providerMetadata),
+    billedUsd: surplusCostUsd,
     reasoningTokens: result.usage.outputTokenDetails.reasoningTokens ?? null,
     model: result.response?.modelId ?? route.model,
-    provider: surplusProvider ?? providerOf(result.providerMetadata) ?? route.defaultProvider,
+    provider: surplusProvider ?? "surplus",
+    latencyMs: Date.now() - startedAt,
+    finishReason: result.finishReason ?? null,
+    schemaFailed: false,
+    itemsAnswered: call.itemsAnswered ? call.itemsAnswered(value) : null,
+  });
+  return value;
+}
+
+async function runOpenRouterStructured<T>(
+  call: LlmCall<T>,
+  route: { apiKey: string; model: string },
+): Promise<T> {
+  const openrouter = createOpenRouter({ apiKey: route.apiKey });
+  const startedAt = Date.now();
+  let result;
+  try {
+    result = await withCallTimeout(
+      (abortSignal) =>
+        generateObject({
+          model: openrouter.chat(route.model, { usage: { include: true } }),
+          schema: call.schema,
+          system: call.system,
+          prompt: call.prompt,
+          providerOptions: {
+            openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } },
+          },
+          abortSignal,
+        }),
+      call.timeoutMs,
+    );
+  } catch (error) {
+    const spent = spentOnFailure(error);
+    await record(call as LlmCall<unknown>, {
+      inputTokens: spent.input,
+      outputTokens: spent.output,
+      billedUsd: null,
+      reasoningTokens: spent.reasoning,
+      model: route.model,
+      provider: null,
+      latencyMs: Date.now() - startedAt,
+      finishReason: error instanceof Error ? error.name : null,
+      schemaFailed: isSchemaFailure(error),
+      itemsAnswered: null,
+    });
+    throw error;
+  }
+  const value = call.schema.parse(withoutNulCharacters(result.object));
+  await record(call as LlmCall<unknown>, {
+    inputTokens: result.usage.inputTokens ?? 0,
+    outputTokens: result.usage.outputTokens ?? 0,
+    billedUsd: billedOf(result.providerMetadata),
+    reasoningTokens: result.usage.outputTokenDetails.reasoningTokens ?? null,
+    model: result.response?.modelId ?? route.model,
+    provider: providerOf(result.providerMetadata),
     latencyMs: Date.now() - startedAt,
     finishReason: result.finishReason ?? null,
     schemaFailed: false,
