@@ -13,7 +13,6 @@ import { retrievalBudgets } from "./constants";
 import { loadEvaluations, writeEvaluations } from "./evaluations";
 import {
   evaluationsFor,
-  fetchAvatars,
   judgePosts,
   toLead,
   triagedOrder,
@@ -111,7 +110,6 @@ export async function runScan(projectId: string, jobId: string): Promise<ScanOut
   const judgements = await judgePosts(project, unjudgedPosts, [], (judging, read) =>
     writeProgress(jobId, `Scoring ${judging} of ${read} posts`),
   );
-  const fullById = new Map(unjudgedPosts.map((post) => [post.id, post]));
   /**
    * Only a qualified judgement reaches the feed. The gates in gates.ts settled
    * that; the project's own minimum score is applied when the feed is read, so
@@ -162,12 +160,8 @@ export async function runScan(projectId: string, jobId: string): Promise<ScanOut
     [...postLeads, ...commentLeads].map((lead) => leadKey(lead.postId, lead.commentId)),
   );
 
-  await writeProgress(jobId, "Looking up who posted");
-  await fetchAvatars(ctx, [
-    ...postLeads.map((lead) => fullById.get(lead.postId)?.author ?? ""),
-    ...askers.map((item) => item.comment.author ?? ""),
-  ]);
-
+  // Author avatars use the deterministic pre-queried Snoovatar pool in
+  // src/lib/redditAvatar.ts instead of buying per-user `reddit.avatar` calls.
   await creditSources(
     sourcesByPost,
     unjudgedPosts.map((post) => post.id),

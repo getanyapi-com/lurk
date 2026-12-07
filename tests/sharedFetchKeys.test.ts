@@ -85,7 +85,7 @@ describe("google.search's run keys", () => {
     ]);
   });
 
-  it("keys discovery's search with no timeframe and no variant, and asks for a fast source", async () => {
+  it("keys discovery's search with no timeframe and no variant, and uses the default cheap source", async () => {
     const { runDiscoveryQueries } = await import("@/lib/discovery/serp");
     const { ctx, asked } = recordingContext();
     keys.length = 0;
@@ -104,7 +104,7 @@ describe("google.search's run keys", () => {
     expect(asked).toEqual([
       {
         method: "google.search",
-        input: { query: "Typeform Alternative reddit", gl: "us", hl: "en", preferLatencyUnderMs: 1000 },
+        input: { query: "Typeform Alternative reddit", gl: "us", hl: "en" },
       },
     ]);
   });

@@ -16,15 +16,6 @@ export type StoredResult = typeof serpResults.$inferSelect;
 /** Every Google search this app makes asks for United States results. */
 const GEO = "us";
 
-/**
- * The response time Google is asked for. AnyAPI serves the cheapest source
- * whose median is under this and the best it has when none is, so this buys
- * speed where there is some to buy and never refuses a search. A new project
- * waits on these searches before it has a plan: measured 2026-09-17, the
- * cheapest source took 7 to 9 seconds a search.
- */
-const GOOGLE_LATENCY_MS = 1000;
-
 /** And asks for them in English, which is also Google's own default. */
 const LANGUAGE = "en";
 
@@ -102,7 +93,7 @@ export async function googleSearch(
   query: string,
   options: { timeframe?: string; preferLatency?: boolean } = {},
 ): Promise<SharedResult<StoredResult[]>> {
-  const { timeframe, preferLatency } = options;
+  const { timeframe } = options;
   return fetchShared<StoredResult[]>({
     ctx,
     kind: "serp",
@@ -111,12 +102,13 @@ export async function googleSearch(
     timeframe,
     variant: timeframe ? variantOf({ gl: GEO, hl: LANGUAGE }) : "",
     run: async () => {
+      // Never pass `preferLatencyUnderMs`: forcing <1s routed discovery and
+      // SEO calls to the $0.0009 Meerkat lane instead of the $0.00044 lanes.
       const res = await ctx.funded.client.google.search({
         query,
         gl: GEO,
         hl: LANGUAGE,
         ...(timeframe ? { timeframe } : {}),
-        ...(preferLatency ? { preferLatencyUnderMs: GOOGLE_LATENCY_MS } : {}),
       });
       return { data: res.output.found ? res.output.data : null, costUsd: res.costUsd };
     },

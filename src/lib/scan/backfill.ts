@@ -12,7 +12,6 @@ import { requireScanProject, type ScanProject } from "./project";
 import { SMALL_SWEEP, smallSweep, spread } from "@/lib/sweepScale";
 import {
   evaluationsFor,
-  fetchAvatars,
   postItem,
   toLead,
   triagedOrder,
@@ -49,9 +48,6 @@ import { creditSources, keepSearches, markCovered, recordSources, type Candidate
  *            first sweep costs about $0.20 at most.
  *   leads    LEAD_CAP buyer leads, and the sweep stops searching and scoring.
  */
-
-/** Lead authors a sweep looks up, best leads first. $0.00038 each through `reddit.avatar`, so 2¢. */
-const FACES = 50;
 
 /**
  * How long posts wait for a triage call's worth to join them. Pages land a
@@ -96,29 +92,28 @@ const FIRST_PASS_PAGES = 1;
  * leads at 6.8 in 100 posts; the best eight by page one, 1,614 at 8.6. Two
  * more than that because a plan's keywords are walked here as well.
  */
-const DEEP_WALKS = 10;
+const DEEP_WALKS = 5;
 
 /** Searches of the sweep's own that a project's scans go on asking: the ones that found the most leads. */
 const KEPT_SEARCHES = 8;
 
 /** Pages a walk reads in all, when its first pass found a lead. */
-const DEPTH_PAGES = 6;
+const DEPTH_PAGES = 3;
 
 /**
- * Posts one sweep may find. A found post costs about $0.000076 all in: its
- * share of a search page, its title's triage, and the scoring of the 41% that
- * pass the floor. 2,500 of them is $0.19.
+ * Posts one sweep may find. Capped at 1,200 so a first sweep stays compact
+ * in both `reddit.search` pages and downstream scoring calls while keeping the
+ * highest relevance-ranked matches.
  */
-const POST_BUDGET = 2500;
+const POST_BUDGET = 1200;
 
 /**
- * Buyer leads a sweep stops at. The 2026-09-18 sweep wrote 337 of them, more
- * than one person answers, and the searching and scoring after the first 150
- * were over half of what it spent. Walks read by relevance and their first
- * pages first, so the ones kept are the ones Reddit ranked highest. A chunk
- * already being judged finishes, so a sweep can end a few over.
+ * Buyer leads a sweep stops at. Walks read by relevance and their first pages
+ * first, so the first 80 cover the strongest leads without overspending on a
+ * tail nobody acts on at once. A chunk already being judged finishes, so a
+ * sweep can end a few over.
  */
-const LEAD_CAP = 150;
+const LEAD_CAP = 80;
 
 /**
  * The triage `asking` a title needs before its post is scored. Measured on the
@@ -519,16 +514,8 @@ export async function runBackfill(projectId: string, jobId?: string): Promise<Ba
   await judge.settle();
   await report(true);
 
-  // Faces for the top of the feed only. A full sweep writes hundreds of leads:
-  // looked up for all 448 of them on 2026-09-18, through `reddit.profile` as
-  // it then was, they were $0.88 of a $1.27 sweep, and they shared
-  // Reddit's pace with the searches, which tripled how long the sweep took.
-  // The rest keep their initials until a scan or a refresh reaches them.
-  const faces = [...judge.leads]
-    .sort((a, b) => b.score - a.score)
-    .slice(0, FACES)
-    .map((lead) => found.get(lead.postId)?.author ?? "");
-  await fetchAvatars(ctx, faces);
+  // Author avatars use the deterministic pre-queried Snoovatar pool in
+  // src/lib/redditAvatar.ts instead of buying per-user `reddit.avatar` calls.
 
   // A post several walks found gained sources after its chunk was judged, so
   // record every source once more; the ones already written are ignored.

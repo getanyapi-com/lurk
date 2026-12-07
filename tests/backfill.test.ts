@@ -424,23 +424,23 @@ describeDb("runBackfill against a database", () => {
 
     const outcome = await runBackfill(row.id);
 
-    // Six pages were on offer; the budget ran out before the last of them.
-    expect(callsOf().length).toBeLessThan(6);
-    expect(outcome.found).toBe(2500);
+    // Three pages were on offer; the budget ran out before the last of them.
+    expect(callsOf().length).toBeLessThan(3);
+    expect(outcome.found).toBe(1200);
   }, 60_000);
 
   it("stops searching and scoring once it holds as many buyers as one person answers", async () => {
     const row = await project();
-    endless(200);
+    endless(100);
     model();
 
     const outcome = await runBackfill(row.id);
 
-    // Six pages of buyers were on offer. The first held the 150, and a chunk already
+    // Three pages of buyers were on offer. The first held the 80, and a chunk already
     // being judged finishes, so the sweep ends a few over and reads no deeper.
-    expect(callsOf().length).toBeLessThan(6);
-    expect(outcome.leads).toBeGreaterThanOrEqual(150);
-    expect(outcome.leads).toBeLessThan(300);
+    expect(callsOf().length).toBeLessThan(3);
+    expect(outcome.leads).toBeGreaterThanOrEqual(80);
+    expect(outcome.leads).toBeLessThan(200);
   }, 60_000);
 
   it("reuses no cached search, because a retry must not inherit a truncated walk", async () => {
