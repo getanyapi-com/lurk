@@ -94,7 +94,7 @@ npm run anyapi:register
 | `ANYAPI_HOUSE_API_KEY` | no | - | The key used when a user has not connected a wallet. |
 | `SURPLUS_API_KEY` | no | - | Surplus Intelligence API key. When set, structured LLM calls route through Surplus first at marketplace rates, falling back to OpenRouter if configured. |
 | `SURPLUS_BASE_URL` | no | `https://api.surplusintelligence.ai` | Surplus Intelligence API origin. |
-| `SURPLUS_MODEL` | no | `muse-spark-1.3-contributor` | Override the structured model on Surplus Intelligence. |
+| `SURPLUS_MODEL` | no | `gemini-3.1-flash-lite` | Override the structured model on Surplus Intelligence. |
 | `SURPLUS_JEV_MODEL` | no | - | Optional decision model on Surplus Intelligence (`/v1/decisions`, e.g. `jev-1.14`). Unset skips Surplus for decisions and goes straight to `JEV_MODEL`. |
 | `OPENROUTER_API_KEY` | no | - | Pays for judging every title, post and comment the scan reads (TypeSafe's Jev), and for the product profile, competitor classification and clustering when Surplus is unset or fails. Without either key nothing is scored. |
 | `OPENROUTER_MODEL` | no | `meta/muse-spark-1.3-contributor` | Override the model. |

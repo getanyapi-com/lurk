@@ -333,6 +333,9 @@ async function runStructured<T>(
         }
       : {}),
   });
+  const requestedEffort = call.effort ?? REASONING_EFFORT;
+  const effort =
+    requestedEffort === "minimal" && /^gpt-/i.test(route.model) ? "low" : requestedEffort;
   const startedAt = Date.now();
   let result;
   try {
@@ -344,7 +347,7 @@ async function runStructured<T>(
           system: call.system,
           prompt: call.prompt,
           providerOptions: {
-            openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } },
+            openrouter: { reasoning: { effort } },
           },
           abortSignal,
         }),

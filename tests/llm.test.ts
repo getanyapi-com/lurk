@@ -14,7 +14,7 @@ const createOpenRouterCalls: Record<string, unknown>[] = [];
 const settings: Record<string, unknown> = {
   SURPLUS_API_KEY: undefined,
   SURPLUS_BASE_URL: "https://api.surplusintelligence.ai",
-  SURPLUS_MODEL: "muse-spark-1.3-contributor",
+  SURPLUS_MODEL: "gemini-3.1-flash-lite",
   OPENROUTER_API_KEY: "test-key",
   OPENROUTER_MODEL: "test-model",
   HOUSE_LLM_CAP_USD_PER_DAY: 10,
@@ -232,7 +232,7 @@ describe("what the language model boundary records", () => {
     });
     expect(createOpenRouterCalls[1]).toMatchObject({ apiKey: "test-key" });
     expect(recorded).toHaveLength(2);
-    expect(recorded[0]).toMatchObject({ provider: "surplus", model: "muse-spark-1.3-contributor" });
+    expect(recorded[0]).toMatchObject({ provider: "surplus", model: "gemini-3.1-flash-lite" });
     expect(recorded[1]).toMatchObject({ provider: "Fireworks", costUsd: "0.005000" });
     settings.SURPLUS_API_KEY = undefined;
   });
