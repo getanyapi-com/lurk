@@ -270,29 +270,30 @@ describe("judging a batch", () => {
     expect(await judgeItems("project-1", product, [item])).toEqual([]);
   });
 
-  it("asks about one post a request, and keeps no verdict for one too large to ask", async () => {
+  it("splits a batch too large to ask, and keeps no verdict for a single post still too large", async () => {
     askJev.mockReset();
+    askJev.mockRejectedValueOnce(new JevRequestTooLargeError());
     askJev.mockRejectedValueOnce(new JevRequestTooLargeError());
     askJev.mockResolvedValue(judgeAnswers([{}]));
     const judged = await judgeItems("project-1", product, [item, { ...item, id: "p2" }]);
-    expect(askJev).toHaveBeenCalledTimes(2);
-    expect(askJev.mock.calls.every((call) => call[0].itemsAsked === 1)).toBe(true);
+    expect(askJev).toHaveBeenCalledTimes(3);
+    expect(askJev.mock.calls.map((call) => call[0].itemsAsked)).toEqual([2, 1, 1]);
     expect(judged).toHaveLength(1);
   });
 
   it("asks the three reading questions only for a candidate no reading covers", async () => {
     askJev.mockReset();
-    askJev.mockResolvedValue(judgeAnswers([{}]));
+    askJev.mockResolvedValue(judgeAnswers([{}, {}]));
     await judgeItems(
       "project-1",
       product,
       [item, { ...item, id: "p2" }],
       new Map([["p1", { relationship: "buyer" as const, needState: "open" as const, quote: null }]]),
     );
-    const asked = askJev.mock.calls.map((call) => call[0].questions as Record<string, unknown>);
-    expect(asked[0]).not.toHaveProperty("p0__relationship");
-    expect(asked[0]).toHaveProperty("p0__solves_problem");
-    expect(asked[1]).toHaveProperty("p0__relationship");
+    const asked = askJev.mock.calls[0][0].questions as Record<string, unknown>;
+    expect(asked).not.toHaveProperty("p0__relationship");
+    expect(asked).toHaveProperty("p0__solves_problem");
+    expect(asked).toHaveProperty("p1__relationship");
   });
 
   it("asks the brief's questions only for a product that has a brief", async () => {

@@ -174,6 +174,7 @@ export async function judgeItems(
   onJudged?: OnJudged,
 ): Promise<Judgement[]> {
   const live = items.filter((item) => !isSentinel(item));
+  const baseQuestions = 13 + (product.brief ? 3 : 0);
   return askInBatches(
     live,
     SCORE_BATCH_SIZE,
@@ -193,5 +194,6 @@ export async function judgeItems(
     },
     () => [],
     (item) => stateTokens(itemState(item)),
+    (item) => baseQuestions + (readings.has(item.id) ? 0 : 3),
   );
 }

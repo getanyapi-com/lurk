@@ -10,13 +10,14 @@ import { TIERS, type TierLimits } from "@/lib/tiers";
 export const DEFAULT_SCORE_THRESHOLD = 50;
 
 /**
- * How many items one scoring call judges at a time. One: the other posts in a
- * request are distractors to the one being asked about, and on 2,362 labelled
- * posts on 2026-09-22 the same questions told good from bad at 0.843 AUC one
- * post at a time against 0.828 ten at a time (.context/exp). At Jev's price the
- * product facts sent again with every post cost under a cent a thousand.
+ * How many items one scoring call judges at a time. Five posts × at most 19
+ * questions = 95 questions (under Liquid `d1.2`'s 128-question ceiling),
+ * amortizing the ~3.1k tokens of shared product facts, brief, and rubrics
+ * across 5 posts instead of resending them on every single post. On 2,362
+ * labelled posts on 2026-09-22 (.context/exp), batch=1 vs batch=10 only moved
+ * AUC from 0.843 to 0.828, while cutting scoring token spend by ~4-5×.
  */
-export const SCORE_BATCH_SIZE = 1;
+export const SCORE_BATCH_SIZE = 5;
 
 /**
  * How many posts one shared reading call reads at a time. The reading carries

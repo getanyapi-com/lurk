@@ -50,7 +50,6 @@ import { freeScreen, isListicle, isOwnOrRivalAccount, isVendorHook, matchedLaneT
 import { venueScore, type XSignals } from "./gates";
 import { searched, xQuiet } from "./quiet";
 import { reachScore } from "./reach";
-import { scoreScreened } from "./rescore";
 import { seedSlotsFor } from "./seeds";
 import { searchPage, type XSearchPage } from "./skus";
 import { xPostsById, type StoredXPost, type XVia } from "./store";
@@ -1229,17 +1228,9 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
       REPLY_CONCURRENCY,
     );
   }
-  // Last, and only for a tab someone reads: a score for what the free screen
-  // set aside, so Filtered out ranks it. Nothing waits on it and nothing is
-  // shown because of it; a spent budget ends the run as anywhere else.
-  if (!stopped && !failure && openedRecently) {
-    try {
-      await scoreScreened(projectId, product);
-    } catch (error) {
-      if (isStopError(error)) stop(error);
-      else failure ??= error;
-    }
-  }
+  // Screened (`free_rejected`) posts are not sent to the decision model: they
+  // can never become leads or alerts, and scoring 150 of them per run cost
+  // more than `x_score` itself on `liquid/d1.2`.
   if (failure) {
     await finishXRun(run, counts, partial ?? "stopped by an error");
     throw failure;
