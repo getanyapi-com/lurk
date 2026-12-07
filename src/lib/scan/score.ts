@@ -6,7 +6,19 @@ import { assessmentFrom, readingFrom, triageFrom, type ReadingAnswers } from "./
 import { isSentinel } from "./evidence";
 import { judge } from "./gates";
 import type { Judgement, ScorableItem, TriageCandidate, TriageItem } from "./judgement";
-import { briefQuestions, judgeQuestions, keyed, readingQuestions, signalQuestions, triageQuestions } from "./questions";
+import {
+  briefQuestions,
+  compactBriefQuestions,
+  compactJudgeQuestions,
+  compactReadingQuestions,
+  compactSignalQuestions,
+  judgeQuestions,
+  keyed,
+  readingQuestions,
+  sharedRubric,
+  signalQuestions,
+  triageQuestions,
+} from "./questions";
 import { itemState, ownSpans } from "./spans";
 import { withCheckedEvidence } from "./validate";
 
@@ -115,20 +127,35 @@ export function judgeRequest(
 ): { state: Record<string, unknown>; questions: Record<string, Question> } {
   const posts: Record<string, unknown> = {};
   let questions: Record<string, Question> = {};
+  const shared = batch.length > 1;
+  const needsReading = batch.some((item) => !readings.has(item.id));
   batch.forEach((item, index) => {
     const key = `p${index}`;
     const path = `posts.${key}`;
     posts[key] = itemState(item);
-    questions = { ...questions, ...keyed(key, judgeQuestions(path)), ...keyed(key, signalQuestions(path)) };
+    questions = {
+      ...questions,
+      ...keyed(key, shared ? compactJudgeQuestions(path) : judgeQuestions(path)),
+      ...keyed(key, shared ? compactSignalQuestions(path) : signalQuestions(path)),
+    };
     if (product.brief) {
-      questions = { ...questions, ...keyed(key, briefQuestions(path, product.brief)) };
+      questions = {
+        ...questions,
+        ...keyed(key, shared ? compactBriefQuestions(path, product.brief) : briefQuestions(path, product.brief)),
+      };
     }
     if (!readings.has(item.id)) {
       const ids = Object.keys(ownSpans(item));
-      questions = { ...questions, ...keyed(key, readingQuestions(path, ids)) };
+      questions = {
+        ...questions,
+        ...keyed(key, shared ? compactReadingQuestions(path, ids) : readingQuestions(path, ids)),
+      };
     }
   });
-  return { state: { product: productState(product), posts }, questions };
+  const state: Record<string, unknown> = shared
+    ? { product: productState(product), rubric: sharedRubric(product.brief, needsReading), posts }
+    : { product: productState(product), posts };
+  return { state, questions };
 }
 
 async function judgeBatch(
@@ -174,6 +201,7 @@ export async function judgeItems(
   onJudged?: OnJudged,
 ): Promise<Judgement[]> {
   const live = items.filter((item) => !isSentinel(item));
+  const baseQuestions = 13 + (product.brief ? 3 : 0);
   return askInBatches(
     live,
     SCORE_BATCH_SIZE,
@@ -193,5 +221,6 @@ export async function judgeItems(
     },
     () => [],
     (item) => stateTokens(itemState(item)),
+    (item) => baseQuestions + (readings.has(item.id) ? 0 : 3),
   );
 }

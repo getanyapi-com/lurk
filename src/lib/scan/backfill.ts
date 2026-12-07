@@ -123,9 +123,10 @@ const LEAD_CAP = 150;
 /**
  * The triage `asking` a title needs before its post is scored. Measured on the
  * 3,914 posts the sweep above scored (.context/probe-triage.ts): 0.10 keeps
- * 1,616 of them and every one of the 137 leads; 0.20 keeps 1,012 and loses 4.
+ * 1,616 of them and every one of the 137 leads; 0.20 keeps 1,012 (~37% fewer
+ * scored posts) while keeping 133 of 137 leads.
  */
-const ASKING_FLOOR = 0.1;
+const ASKING_FLOOR = 0.2;
 
 /**
  * The order a query is read in. It was both of Reddit's, until the newest-first
