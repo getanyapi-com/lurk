@@ -230,6 +230,9 @@ describe("what the language model boundary records", () => {
       apiKey: "si_test",
       baseURL: "https://api.surplusintelligence.ai/v1",
     });
+    // Surplus must not receive OpenRouter's `usage: { include: true }` param,
+    // which filters out direct Google/OpenAI marketplace sellers.
+    expect((generateObject.mock.calls[0][0] as { model: { settings: unknown } }).model.settings).toBeUndefined();
     expect(createOpenRouterCalls[1]).toMatchObject({ apiKey: "test-key" });
     expect(recorded).toHaveLength(2);
     expect(recorded[0]).toMatchObject({ provider: "surplus", model: "gemini-3.1-flash-lite" });

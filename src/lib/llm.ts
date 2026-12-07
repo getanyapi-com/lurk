@@ -186,7 +186,9 @@ type CallRecord = {
  */
 function providerOf(metadata: unknown): string | null {
   const openrouter = (metadata as { openrouter?: { provider?: unknown } } | undefined)?.openrouter;
-  return typeof openrouter?.provider === "string" ? openrouter.provider : null;
+  return typeof openrouter?.provider === "string" && openrouter.provider.length > 0
+    ? openrouter.provider
+    : null;
 }
 
 /**
@@ -342,7 +344,9 @@ async function runStructured<T>(
     result = await withCallTimeout(
       (abortSignal) =>
         generateObject({
-          model: openrouter.chat(route.model, { usage: { include: true } }),
+          model: route.captureSurplusHeaders
+            ? openrouter.chat(route.model)
+            : openrouter.chat(route.model, { usage: { include: true } }),
           schema: call.schema,
           system: call.system,
           prompt: call.prompt,
