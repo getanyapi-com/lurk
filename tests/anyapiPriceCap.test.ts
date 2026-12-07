@@ -7,13 +7,14 @@ import { describe, expect, it } from "vitest";
  * wrapper exactly as it came in.
  */
 describe("the twitter.* price cap", () => {
-  it("caps the three X endpoints and leaves every other call identical", async () => {
+  it("caps the three X endpoints and google.search, and leaves every other call identical", async () => {
     const { withXPriceCap } = await import("@/lib/anyapi");
     const base = "https://api.getanyapi.com/v1/run";
     expect(String(withXPriceCap(`${base}/twitter.search`))).toBe(`${base}/twitter.search?max_cost_usd=0.001`);
     expect(String(withXPriceCap(`${base}/twitter.tweet?fields=id`))).toBe(`${base}/twitter.tweet?fields=id&max_cost_usd=0.0005`);
     expect(String(withXPriceCap(`${base}/twitter.profile`))).toBe(`${base}/twitter.profile?max_cost_usd=0.0005`);
-    for (const url of [`${base}/reddit.search`, `${base}/google.search?x=1`, `${base}/web.scrape`, `${base}/twitter.thread`]) {
+    expect(String(withXPriceCap(`${base}/google.search?x=1`))).toBe(`${base}/google.search?x=1&max_cost_usd=0.0006`);
+    for (const url of [`${base}/reddit.search`, `${base}/web.scrape`, `${base}/twitter.thread`]) {
       expect(withXPriceCap(url)).toBe(url);
     }
   });

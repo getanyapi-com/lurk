@@ -175,8 +175,8 @@ describeDb("runBackfill against a database", () => {
 
     const outcome = await runBackfill(row.id);
 
-    // Page one moved the walk; three more that did not end it.
-    expect(callsOf()).toHaveLength(4);
+    // Page one moved the walk; two more that did not end it.
+    expect(callsOf()).toHaveLength(3);
     expect(outcome.cutShort).toBe(0);
     expect(outcome.found).toBe(2);
   });
@@ -374,7 +374,7 @@ describeDb("runBackfill against a database", () => {
     await runBackfill(row.id);
 
     const deep = [...asked].filter(([, pages]) => pages > 1).map(([query]) => query);
-    expect(deep.sort()).toEqual(Array.from({ length: 10 }, (_, index) => `tool for forms ${index + 2}`).sort());
+    expect(deep.sort()).toEqual(Array.from({ length: 5 }, (_, index) => `tool for forms ${index + 7}`).sort());
   });
 
   it("stops a walk that keeps finding leads at its depth", async () => {
@@ -384,8 +384,8 @@ describeDb("runBackfill against a database", () => {
 
     await runBackfill(row.id);
 
-    // Six pages.
-    expect(callsOf()).toHaveLength(6);
+    // Three pages.
+    expect(callsOf()).toHaveLength(3);
   });
 
   it("scores no post whose title triage says is asking for nothing", async () => {
@@ -424,23 +424,23 @@ describeDb("runBackfill against a database", () => {
 
     const outcome = await runBackfill(row.id);
 
-    // Six pages were on offer; the budget ran out before the last of them.
-    expect(callsOf().length).toBeLessThan(6);
-    expect(outcome.found).toBe(2500);
+    // Three pages were on offer; the budget ran out before the last of them.
+    expect(callsOf().length).toBeLessThan(3);
+    expect(outcome.found).toBe(1200);
   }, 60_000);
 
   it("stops searching and scoring once it holds as many buyers as one person answers", async () => {
     const row = await project();
-    endless(200);
+    endless(100);
     model();
 
     const outcome = await runBackfill(row.id);
 
-    // Six pages of buyers were on offer. The first held the 150, and a chunk already
+    // Three pages of buyers were on offer. The first held the 80, and a chunk already
     // being judged finishes, so the sweep ends a few over and reads no deeper.
-    expect(callsOf().length).toBeLessThan(6);
-    expect(outcome.leads).toBeGreaterThanOrEqual(150);
-    expect(outcome.leads).toBeLessThan(300);
+    expect(callsOf().length).toBeLessThan(3);
+    expect(outcome.leads).toBeGreaterThanOrEqual(80);
+    expect(outcome.leads).toBeLessThan(200);
   }, 60_000);
 
   it("reuses no cached search, because a retry must not inherit a truncated walk", async () => {
