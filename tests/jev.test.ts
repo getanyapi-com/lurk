@@ -113,6 +113,62 @@ describe("what the judgement boundary records", () => {
     expect(recorded[0]).toMatchObject({ purpose: "score", finishReason: "http_400" });
   });
 
+  it("treats a 422 question-cap refusal as too large so batches can split", async () => {
+    recorded.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            '{"error":{"message":"A request accepts at most 128 questions.","param":"questions"}}',
+            { status: 422 },
+          ),
+      ),
+    );
+
+    await expect(askJev(call)).rejects.toBeInstanceOf(JevRequestTooLargeError);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ purpose: "score", finishReason: "http_422" });
+  });
+
+  it("chunks requests with more than 128 questions and merges the answers", async () => {
+    recorded.length = 0;
+    const questions = Object.fromEntries(
+      Array.from({ length: 135 }, (_, i) => [
+        `q${i}`,
+        { type: "noul" as const, instructions: `question ${i}` },
+      ]),
+    );
+    const fetch = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      const body = JSON.parse(init?.body as string) as { questions: Record<string, unknown> };
+      const answers = Object.fromEntries(
+        Object.keys(body.questions).map((key) => [key, { type: "noul", noul: 0.5 }]),
+      );
+      return new Response(
+        JSON.stringify({
+          model: "liquid/d1.2",
+          provider: "Liquid",
+          answers,
+          usage: { input_tokens: 100, output_tokens: 0, cost: 0.000002 },
+        }),
+        { status: 200 },
+      );
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    const answers = await askJev({ ...call, questions });
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(Object.keys(answers)).toHaveLength(135);
+    const firstBatchSize = Object.keys(
+      JSON.parse((fetch.mock.calls[0][1] as RequestInit).body as string).questions,
+    ).length;
+    const secondBatchSize = Object.keys(
+      JSON.parse((fetch.mock.calls[1][1] as RequestInit).body as string).questions,
+    ).length;
+    expect([firstBatchSize, secondBatchSize]).toEqual([128, 7]);
+  });
+
   it("tells any other refusal apart from one it can split", async () => {
     recorded.length = 0;
     vi.stubGlobal("fetch", vi.fn(async () => new Response("upstream is down", { status: 500 })));

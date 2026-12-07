@@ -65,6 +65,7 @@ export async function triageTitles(
     (batch) => triageBatch(projectId, product, batch),
     (batch) => batch.map((candidate) => unevaluated(candidate.id)),
     (candidate) => stateTokens(titleState(candidate)),
+    () => 2,
   );
 }
 

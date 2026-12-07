@@ -258,12 +258,14 @@ export async function labelThreads(input: LabelInput): Promise<ThreadLabel[]> {
   if (input.candidates.length === 0) {
     return [];
   }
+  const baseQuestions = 1 + (input.destinations.length > 0 ? 1 : 0);
   const labels = await askInBatches<LabelCandidate, ThreadLabel>(
     input.candidates,
     input.candidates.length,
     (batch) => askLabels(input, batch),
     () => [],
     (candidate) => stateTokens(threadState(candidate)),
+    (candidate) => baseQuestions + entityCandidates(candidate).length,
   );
   return keepCitedLabels(
     labels,

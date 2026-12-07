@@ -14,6 +14,14 @@ import { MODEL_CONCURRENCY } from "./constants";
 export const STATE_TOKEN_BUDGET = 24_000;
 
 /**
+ * Maximum questions one batched decision request may carry. Liquid `d1.2`
+ * enforces a hard 128-question ceiling per call (HTTP 422), so packing closes
+ * a batch before crossing it to keep each request's state small and avoid
+ * wasted 422 round trips.
+ */
+export const QUESTION_BUDGET = 128;
+
+/**
  * What a piece of state costs, counted high: a token per two characters of its
  * JSON. Measured on Jev 2026-09-19 (.context/probe-ratio.mts), plain prose ran
  * 3.8 characters a token, post-shaped state 2.9 and title-shaped state 2.3,
@@ -40,8 +48,9 @@ export async function askInBatches<T, R>(
   ask: (batch: T[]) => Promise<R[]>,
   unanswered: (batch: T[]) => R[],
   weigh: (item: T) => number,
+  questionsFor?: (item: T) => number,
 ): Promise<R[]> {
-  const batches = pack(items, size, weigh);
+  const batches = pack(items, size, weigh, questionsFor);
   const askSplitting = async (batch: T[]): Promise<R[]> => {
     try {
       return await ask(batch);
@@ -75,19 +84,33 @@ export async function askInBatches<T, R>(
  * STATE_TOKEN_BUDGET. A single item over the budget goes alone, and the split
  * above is what answers for it.
  */
-export function pack<T>(items: T[], size: number, weigh: (item: T) => number): T[][] {
+export function pack<T>(
+  items: T[],
+  size: number,
+  weigh: (item: T) => number,
+  questionsFor?: (item: T) => number,
+): T[][] {
   const batches: T[][] = [];
   let batch: T[] = [];
   let tokens = 0;
+  let questions = 0;
   for (const item of items) {
     const weight = weigh(item);
-    if (batch.length > 0 && (batch.length >= size || tokens + weight > STATE_TOKEN_BUDGET)) {
+    const questionCount = questionsFor ? questionsFor(item) : 0;
+    if (
+      batch.length > 0 &&
+      (batch.length >= size ||
+        tokens + weight > STATE_TOKEN_BUDGET ||
+        (questionsFor !== undefined && questions + questionCount > QUESTION_BUDGET))
+    ) {
       batches.push(batch);
       batch = [];
       tokens = 0;
+      questions = 0;
     }
     batch.push(item);
     tokens += weight;
+    questions += questionCount;
   }
   if (batch.length > 0) {
     batches.push(batch);

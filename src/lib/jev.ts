@@ -100,12 +100,13 @@ export class JevNotConfiguredError extends Error {
 }
 
 /**
- * Raised when one request carried more than the endpoint reads. OpenRouter
- * lists Jev with a 32k context and passes TypeSafe's refusal through as a 400
- * naming `max_tokens_exceeded` (seen 2026-09-18). Both routes read the same
- * 32k, so this is never retried on the other one: a caller that batches items
- * splits the batch and asks again.
+ * Maximum questions per decision request. Liquid `d1.2` rejects requests with
+ * more than 128 questions (HTTP 422), while TypeSafe's Jev accepts larger
+ * batches; capping at 128 keeps every decision model working on the first try.
  */
+export const MAX_QUESTIONS_PER_CALL = 128;
+
+/** Raised when one request carried more than the endpoint reads. */
 export class JevRequestTooLargeError extends Error {
   constructor() {
     super("The request was larger than the model reads in one call.");
@@ -219,7 +220,27 @@ function isSurplusPolicyRefusal(status: number, body: string): boolean {
   );
 }
 
+function isTooLargeResponse(status: number, text: string): boolean {
+  return (
+    (status === 400 && text.includes("max_tokens_exceeded")) ||
+    (status === 422 && /at most \d+ questions/i.test(text))
+  );
+}
+
 export async function askJev(call: JevCall): Promise<Answers> {
+  const entries = Object.entries(call.questions);
+  if (entries.length > MAX_QUESTIONS_PER_CALL) {
+    const merged: Answers = {};
+    for (let i = 0; i < entries.length; i += MAX_QUESTIONS_PER_CALL) {
+      const chunk = Object.fromEntries(entries.slice(i, i + MAX_QUESTIONS_PER_CALL));
+      Object.assign(merged, await askJevOnce({ ...call, questions: chunk }));
+    }
+    return merged;
+  }
+  return askJevOnce(call);
+}
+
+async function askJevOnce(call: JevCall): Promise<Answers> {
   const { SURPLUS_API_KEY, SURPLUS_JEV_MODEL, AI_GATEWAY_API_KEY, OPENROUTER_API_KEY } = config();
   const surplusEnabled = Boolean(SURPLUS_API_KEY && SURPLUS_JEV_MODEL);
   if (!surplusEnabled && !AI_GATEWAY_API_KEY && !OPENROUTER_API_KEY) {
@@ -274,7 +295,7 @@ async function askSurplus(key: string, model: string, call: JevCall): Promise<An
       finishReason: `http_${response.status}`,
       answered: null,
     });
-    if (response.status === 400 && text.includes("max_tokens_exceeded")) {
+    if (isTooLargeResponse(response.status, text)) {
       throw new JevRequestTooLargeError();
     }
     if (isSurplusPolicyRefusal(response.status, text)) {
@@ -385,7 +406,7 @@ async function askOpenRouter(key: string, call: JevCall): Promise<Answers> {
       finishReason: `http_${response.status}`,
       answered: null,
     });
-    if (response.status === 400 && text.includes("max_tokens_exceeded")) {
+    if (isTooLargeResponse(response.status, text)) {
       throw new JevRequestTooLargeError();
     }
     throw new Error(`Jev answered ${response.status}: ${text.slice(0, 200)}`);
