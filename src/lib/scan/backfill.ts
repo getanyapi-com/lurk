@@ -60,7 +60,7 @@ import { creditSources, keepSearches, markCovered, recordSources, type Candidate
 const QUIET_MS = 3000;
 
 /** Pages in a row carrying nothing new to their walk before the walk ends. */
-const STALE_PAGES = 3;
+const STALE_PAGES = 2;
 
 /**
  * How often a sweep rewrites its progress line. Its counts move with every

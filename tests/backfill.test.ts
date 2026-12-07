@@ -175,8 +175,8 @@ describeDb("runBackfill against a database", () => {
 
     const outcome = await runBackfill(row.id);
 
-    // Page one moved the walk; three more that did not end it.
-    expect(callsOf()).toHaveLength(4);
+    // Page one moved the walk; two more that did not end it.
+    expect(callsOf()).toHaveLength(3);
     expect(outcome.cutShort).toBe(0);
     expect(outcome.found).toBe(2);
   });
@@ -374,7 +374,7 @@ describeDb("runBackfill against a database", () => {
     await runBackfill(row.id);
 
     const deep = [...asked].filter(([, pages]) => pages > 1).map(([query]) => query);
-    expect(deep.sort()).toEqual(Array.from({ length: 10 }, (_, index) => `tool for forms ${index + 2}`).sort());
+    expect(deep.sort()).toEqual(Array.from({ length: 5 }, (_, index) => `tool for forms ${index + 7}`).sort());
   });
 
   it("stops a walk that keeps finding leads at its depth", async () => {
@@ -384,8 +384,8 @@ describeDb("runBackfill against a database", () => {
 
     await runBackfill(row.id);
 
-    // Six pages.
-    expect(callsOf()).toHaveLength(6);
+    // Three pages.
+    expect(callsOf()).toHaveLength(3);
   });
 
   it("scores no post whose title triage says is asking for nothing", async () => {
