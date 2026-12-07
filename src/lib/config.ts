@@ -47,7 +47,7 @@ const schema = z.object({
    */
   SURPLUS_API_KEY: optional(z.string()),
   SURPLUS_BASE_URL: baseUrl("https://api.surplusintelligence.ai"),
-  SURPLUS_MODEL: z.preprocess(blankIsAbsent, z.string().default("gemini-3.1-flash-lite")),
+  SURPLUS_MODEL: z.preprocess(blankIsAbsent, z.string().default("gpt-6-luna")),
   SURPLUS_JEV_MODEL: optional(z.string()),
 
   OPENROUTER_API_KEY: optional(z.string()),
