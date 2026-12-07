@@ -5,7 +5,7 @@ vi.mock("@/lib/jev", () => ({
 }));
 vi.mock("@/lib/llm", () => ({ LlmCapReachedError: class LlmCapReachedError extends Error {} }));
 
-const { STATE_TOKEN_BUDGET, pack, stateTokens } = await import("@/lib/scan/batches");
+const { QUESTION_BUDGET, STATE_TOKEN_BUDGET, pack, stateTokens } = await import("@/lib/scan/batches");
 
 /**
  * Jev refuses a request whose state is over its token ceiling, and every
@@ -34,6 +34,18 @@ describe("packing candidates into requests", () => {
   it("keeps the items in their order", () => {
     const batches = pack([1, 2, 3, 4, 5], 2, () => 1);
     expect(batches.flat()).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("closes a batch at the question budget before the count", () => {
+    const batches = pack(
+      Array.from({ length: 10 }, (_, i) => i),
+      10,
+      () => 1,
+      () => 40,
+    );
+    expect(QUESTION_BUDGET).toBe(128);
+    // 3 items * 40 = 120 <= 128; adding a 4th crosses 128.
+    expect(batches.map((batch) => batch.length)).toEqual([3, 3, 3, 1]);
   });
 
   it("counts state high rather than low", () => {

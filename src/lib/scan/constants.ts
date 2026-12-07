@@ -45,14 +45,11 @@ export const READING_BATCH_SIZE = 10;
 export const MODEL_CONCURRENCY = 60;
 
 /**
- * How many titles one triage call reads at a time. The saved runs in
- * .context/reddit-leads-proof/scorer-pass.md and scorer-pass-2.md triaged 70,
- * 77 and 78 titles in a single call and each came back complete, so 70 is the
- * largest batch measurement supports rather than a guess. Sending every title
- * of a large project in one call is what left a scan of 188 titles stalled on
- * 2026-09-06.
+ * How many titles one triage call reads at a time. Each title carries two
+ * triage questions (`asking` + `not_buyer`), so 64 titles = 128 questions,
+ * fitting inside Liquid `d1.2`'s 128-question request cap on the first try.
  */
-export const TRIAGE_BATCH_SIZE = 70;
+export const TRIAGE_BATCH_SIZE = 64;
 
 /** What one scan may buy of each kind. A self-hosted instance has no tier of
  * its own, so it retrieves like a connected one and caps nothing. */
