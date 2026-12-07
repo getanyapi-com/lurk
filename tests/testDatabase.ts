@@ -26,9 +26,10 @@ export function testDatabaseUrl(env: NodeJS.ProcessEnv): string | undefined {
 
 /** The keys a test must never be able to spend. Every model call is mocked. */
 export const PAID_KEYS = [
+  "SURPLUS_API_KEY",
   "OPENROUTER_API_KEY",
   "ANYAPI_HOUSE_API_KEY",
-  // askJev prefers the Gateway key, so a test that reached the judge would
-  // bill it.
+  // askJev prefers Surplus then Gateway, so a test that reached the judge would
+  // bill them.
   "AI_GATEWAY_API_KEY",
 ] as const;

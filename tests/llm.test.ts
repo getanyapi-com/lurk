@@ -10,19 +10,35 @@ import { z } from "zod";
 
 const generateObject = vi.fn();
 
+const createOpenRouterCalls: Record<string, unknown>[] = [];
+const createSurplusCalls: Record<string, unknown>[] = [];
+const settings: Record<string, unknown> = {
+  SURPLUS_API_KEY: undefined,
+  SURPLUS_BASE_URL: "https://api.surplusintelligence.ai",
+  SURPLUS_MODEL: "gpt-6-luna",
+  OPENROUTER_API_KEY: "test-key",
+  OPENROUTER_MODEL: "test-model",
+  HOUSE_LLM_CAP_USD_PER_DAY: 10,
+};
+
 vi.mock("ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("ai")>()),
   generateObject,
 }));
+vi.mock("@ai-sdk/openai-compatible", () => ({
+  createOpenAICompatible: (options: Record<string, unknown>) => {
+    createSurplusCalls.push(options);
+    return { chatModel: (model: string) => ({ provider: "openai-compatible", model }) };
+  },
+}));
 vi.mock("@openrouter/ai-sdk-provider", () => ({
-  createOpenRouter: () => ({ chat: (model: string, settings?: unknown) => ({ model, settings }) }),
+  createOpenRouter: (options: Record<string, unknown>) => {
+    createOpenRouterCalls.push(options);
+    return { chat: (model: string, modelSettings?: unknown) => ({ model, settings: modelSettings }) };
+  },
 }));
 vi.mock("@/lib/config", () => ({
-  config: () => ({
-    OPENROUTER_API_KEY: "test-key",
-    OPENROUTER_MODEL: "test-model",
-    HOUSE_LLM_CAP_USD_PER_DAY: 10,
-  }),
+  config: () => settings,
 }));
 
 const recorded: Record<string, unknown>[] = [];
@@ -201,5 +217,34 @@ describe("what the language model boundary records", () => {
       (call) => (call[0] as { providerOptions: { openrouter: { reasoning: { effort: string } } } }).providerOptions.openrouter.reasoning.effort,
     );
     expect(efforts).toEqual(["minimal", "low"]);
+  });
+
+  it("routes through Surplus via @ai-sdk/openai-compatible first when SURPLUS_API_KEY is set, falling back to OpenRouter on failure", async () => {
+    recorded.length = 0;
+    createOpenRouterCalls.length = 0;
+    createSurplusCalls.length = 0;
+    generateObject.mockReset();
+    settings.SURPLUS_API_KEY = "si_test";
+    const base = { purpose: "test", projectId: null, schema, system: "s", prompt: "p" };
+
+    generateObject.mockRejectedValueOnce(new Error("503 no_healthy_sellers"));
+    generateObject.mockResolvedValueOnce(answered({ verdict: { quote: "ok" }, reasons: [] }, 0.005));
+
+    const result = await generateStructured(base);
+
+    expect(result).toEqual({ verdict: { quote: "ok" }, reasons: [] });
+    expect(createSurplusCalls).toHaveLength(1);
+    expect(createSurplusCalls[0]).toMatchObject({
+      name: "surplus",
+      apiKey: "si_test",
+      baseURL: "https://api.surplusintelligence.ai/v1",
+      supportsStructuredOutputs: true,
+    });
+    expect(createOpenRouterCalls).toHaveLength(1);
+    expect(createOpenRouterCalls[0]).toMatchObject({ apiKey: "test-key" });
+    expect(recorded).toHaveLength(2);
+    expect(recorded[0]).toMatchObject({ provider: "surplus", model: "gpt-6-luna" });
+    expect(recorded[1]).toMatchObject({ provider: "Fireworks", costUsd: "0.005000" });
+    settings.SURPLUS_API_KEY = undefined;
   });
 });

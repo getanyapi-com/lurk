@@ -92,7 +92,11 @@ npm run anyapi:register
 | `ANYAPI_BASE_URL` | no | `https://api.getanyapi.com` | AnyAPI gateway. |
 | `ANYAPI_OAUTH_CLIENT_ID` | no | - | Printed by `npm run anyapi:register`. Needed for wallet connect. |
 | `ANYAPI_HOUSE_API_KEY` | no | - | The key used when a user has not connected a wallet. |
-| `OPENROUTER_API_KEY` | no | - | Pays for judging every title, post and comment the scan reads (TypeSafe's Jev), and for the product profile, competitor classification and clustering. Without it nothing is scored. |
+| `SURPLUS_API_KEY` | no | - | Surplus Intelligence API key. When set, structured LLM calls route through Surplus first at marketplace rates, falling back to OpenRouter if configured. |
+| `SURPLUS_BASE_URL` | no | `https://api.surplusintelligence.ai` | Surplus Intelligence API origin. |
+| `SURPLUS_MODEL` | no | `gpt-6-luna` | Override the structured model on Surplus Intelligence. |
+| `SURPLUS_JEV_MODEL` | no | - | Optional decision model on Surplus Intelligence (`/v1/decisions`, e.g. `jev-1.14`). Unset skips Surplus for decisions and goes straight to `JEV_MODEL`. |
+| `OPENROUTER_API_KEY` | no | - | Pays for judging every title, post and comment the scan reads (TypeSafe's Jev), and for the product profile, competitor classification and clustering when Surplus is unset or fails. Without either key nothing is scored. |
 | `OPENROUTER_MODEL` | no | `meta/muse-spark-1.3-contributor` | Override the model. |
 | `JEV_MODEL` | no | `~typesafe/jev-latest` | Override the judging model on OpenRouter. |
 | `AI_GATEWAY_API_KEY` | no | - | A Vercel AI Gateway key. When set, Jev is asked through the Gateway first and OpenRouter only answers when the Gateway fails. |
@@ -237,6 +241,7 @@ cat > deploy/env.production <<'EOF'
 NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
 CLERK_SECRET_KEY=
 ANYAPI_HOUSE_API_KEY=
+SURPLUS_API_KEY=
 OPENROUTER_API_KEY=
 AI_GATEWAY_API_KEY=
 ALERTS_FROM_EMAIL=

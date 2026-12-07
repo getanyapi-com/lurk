@@ -8,6 +8,9 @@ import { describe, expect, it, vi } from "vitest";
  */
 
 const settings: Record<string, unknown> = {
+  SURPLUS_API_KEY: undefined,
+  SURPLUS_BASE_URL: "https://api.surplusintelligence.ai",
+  SURPLUS_JEV_MODEL: undefined,
   OPENROUTER_API_KEY: "test-key",
   JEV_MODEL: "jev-test",
   JEV_GATEWAY_MODEL: "typesafe-ai/jev",
@@ -29,7 +32,8 @@ vi.mock("@/db", () => ({
   }),
 }));
 
-const { JevNotConfiguredError, JevRequestTooLargeError, askJev } = await import("@/lib/jev");
+const { JevNotConfiguredError, JevRequestTooLargeError, askJev, resetSurplusJevBackoff } =
+  await import("@/lib/jev");
 
 const call = {
   purpose: "score",
@@ -238,10 +242,90 @@ describe("the Gateway first, OpenRouter behind it", () => {
     expect(recorded).toHaveLength(1);
   });
 
-  it("refuses to run with neither key", async () => {
+  it("refuses to run with no key configured", async () => {
+    settings.SURPLUS_API_KEY = undefined;
     settings.AI_GATEWAY_API_KEY = undefined;
     settings.OPENROUTER_API_KEY = undefined;
     await expect(askJev(call)).rejects.toBeInstanceOf(JevNotConfiguredError);
     settings.OPENROUTER_API_KEY = "test-key";
+  });
+});
+
+describe("Surplus Intelligence first, OpenRouter behind it", () => {
+  it("skips Surplus for decisions unless SURPLUS_JEV_MODEL is set", async () => {
+    recorded.length = 0;
+    settings.SURPLUS_API_KEY = "si_test";
+    settings.SURPLUS_JEV_MODEL = undefined;
+    settings.AI_GATEWAY_API_KEY = undefined;
+    const fetch = vi.fn<(url: string | URL) => Promise<Response>>(async () => openrouterAnswer());
+    vi.stubGlobal("fetch", fetch);
+
+    const answers = await askJev(call);
+
+    expect(answers.p0__audience).toEqual({ type: "noul", noul: 0.4 });
+    expect(String(fetch.mock.calls[0][0])).toContain("openrouter.ai");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ provider: "typesafe", finishReason: "answered" });
+    settings.SURPLUS_API_KEY = undefined;
+  });
+
+  it("calls /v1/decisions on Surplus and records buyer_cost_micro from the header", async () => {
+    recorded.length = 0;
+    settings.SURPLUS_API_KEY = "si_test";
+    settings.SURPLUS_JEV_MODEL = "jev-1.14";
+    settings.AI_GATEWAY_API_KEY = undefined;
+    const fetch = vi.fn<(url: string | URL, init?: RequestInit) => Promise<Response>>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            model: "jev-1.14",
+            answers: { p0__audience: { type: "noul", noul: 0.85 } },
+            usage: { input_tokens: 1_000, output_tokens: 0 },
+          }),
+          { status: 200, headers: { "x-si-buyer-cost-micro": "294" } },
+        ),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    const answers = await askJev(call);
+
+    expect(answers.p0__audience).toEqual({ type: "noul", noul: 0.85 });
+    expect(String(fetch.mock.calls[0][0])).toBe("https://api.surplusintelligence.ai/v1/decisions");
+    const sent = JSON.parse(fetch.mock.calls[0][1]?.body as string);
+    expect(sent.model).toBe("jev-1.14");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ provider: "surplus", model: "jev-1.14", finishReason: "answered" });
+    expect(Number(recorded[0].costUsd)).toBeCloseTo(0.000294, 6);
+    settings.SURPLUS_API_KEY = undefined;
+    settings.SURPLUS_JEV_MODEL = undefined;
+  });
+
+  it("falls back to OpenRouter when Surplus fails, and backs off on policy refusals", async () => {
+    recorded.length = 0;
+    resetSurplusJevBackoff();
+    settings.SURPLUS_API_KEY = "si_test";
+    settings.SURPLUS_JEV_MODEL = "jev-1.14";
+    settings.AI_GATEWAY_API_KEY = undefined;
+    const fetch = vi.fn(async (url: string | URL) =>
+      String(url).includes("surplusintelligence.ai")
+        ? new Response('{"error":{"code":"minimum_discount_not_met"}}', { status: 404 })
+        : openrouterAnswer(),
+    );
+    vi.stubGlobal("fetch", fetch);
+
+    const first = await askJev(call);
+    const second = await askJev(call);
+
+    expect(first.p0__audience).toEqual({ type: "noul", noul: 0.4 });
+    expect(second.p0__audience).toEqual({ type: "noul", noul: 0.4 });
+    // Second call skips Surplus during policy backoff instead of spamming 404s.
+    expect(recorded.map((row) => `${row.provider}:${row.finishReason}`)).toEqual([
+      "surplus:http_404",
+      "typesafe:answered",
+      "typesafe:answered",
+    ]);
+    resetSurplusJevBackoff();
+    settings.SURPLUS_API_KEY = undefined;
+    settings.SURPLUS_JEV_MODEL = undefined;
   });
 });

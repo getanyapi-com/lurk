@@ -514,17 +514,48 @@ describeDb("the job queue against a database", () => {
     await db().update(users).set({ lastSeenAt: NOW }).where(eq(users.id, user.id));
     expect((await claimNextJob(NOW))?.id).toBe(scan.id);
 
-    // An alert channel keeps a project running with nobody looking.
-    await db().update(users).set({ lastSeenAt: null }).where(eq(users.id, user.id));
-    const alerting = await makeProject(user.id, { name: "Alerts on" });
-    await db()
-      .insert(alerts)
-      .values({ projectId: alerting.id, channel: "email", target: "a@example.com", cadence: "daily" });
-    const [alerted] = await db()
-      .insert(jobs)
-      .values({ kind: "insights", projectId: alerting.id, runAt: LONG_AGO })
-      .returning();
-    expect((await claimNextJob(NOW))?.id).toBe(alerted.id);
+    // A free project with an alert channel keeps running for 14 days after a visit,
+    // then pauses until the owner returns or connects a wallet.
+    const { walletConnections } = await import("@/db/schema");
+    const selfHosted = process.env.SELF_HOSTED;
+    process.env.SELF_HOSTED = "false";
+    try {
+      await db().update(users).set({ lastSeenAt: null }).where(eq(users.id, user.id));
+      const alerting = await makeProject(user.id, { name: "Alerts on" });
+      await db()
+        .insert(alerts)
+        .values({ projectId: alerting.id, channel: "email", target: "a@example.com", cadence: "daily" });
+      const [alerted] = await db()
+        .insert(jobs)
+        .values({ kind: "insights", projectId: alerting.id, runAt: LONG_AGO })
+        .returning();
+      // Abandoned free user with alerts: held.
+      expect(await claimNextJob(NOW)).toBeNull();
+
+      // Free user seen 7 days ago with alerts: still runs.
+      await db()
+        .update(users)
+        .set({ lastSeenAt: new Date(NOW.getTime() - 7 * 24 * 60 * 60 * 1000) })
+        .where(eq(users.id, user.id));
+      expect((await claimNextJob(NOW))?.id).toBe(alerted.id);
+      await db().update(jobs).set({ finishedAt: NOW }).where(eq(jobs.id, alerted.id));
+
+      // Connected-wallet user with alerts runs indefinitely even with no visit.
+      await db().update(users).set({ lastSeenAt: null }).where(eq(users.id, user.id));
+      await db().insert(walletConnections).values({ userId: user.id, refreshToken: "enc" });
+      const [walletAlerted] = await db()
+        .insert(jobs)
+        .values({ kind: "competitor_scan", projectId: alerting.id, runAt: LONG_AGO })
+        .returning();
+      expect((await claimNextJob(NOW))?.id).toBe(walletAlerted.id);
+      await db().delete(walletConnections).where(eq(walletConnections.userId, user.id));
+    } finally {
+      if (selfHosted === undefined) {
+        delete process.env.SELF_HOSTED;
+      } else {
+        process.env.SELF_HOSTED = selfHosted;
+      }
+    }
 
     // So does an API key the owner called with inside the window.
     const called = await makeProject(user.id, { name: "Read over the API" });

@@ -1,3 +1,4 @@
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { NoObjectGeneratedError, TypeValidationError, generateObject } from "ai";
 import type { z } from "zod";
@@ -98,12 +99,18 @@ const REASONING_EFFORT = "low";
  */
 export type ReasoningEffort = "minimal" | "low" | "medium" | "high";
 
-/** Raised when the instance has no OpenRouter key, so nothing can be scored. */
+/** Raised when the instance has neither a Surplus nor an OpenRouter key, so nothing can be scored. */
 export class LlmNotConfiguredError extends Error {
   constructor() {
-    super("Set OPENROUTER_API_KEY to let this instance score leads.");
+    super("Set SURPLUS_API_KEY or OPENROUTER_API_KEY to let this instance score leads.");
     this.name = "LlmNotConfiguredError";
   }
+}
+
+/** Whether at least one structured-model key is configured. */
+export function llmConfigured(): boolean {
+  const { SURPLUS_API_KEY, OPENROUTER_API_KEY } = config();
+  return Boolean(SURPLUS_API_KEY || OPENROUTER_API_KEY);
 }
 
 /** Refuses any model call once today's house spend, muse and Jev together, is at the cap. */
@@ -180,7 +187,9 @@ type CallRecord = {
  */
 function providerOf(metadata: unknown): string | null {
   const openrouter = (metadata as { openrouter?: { provider?: unknown } } | undefined)?.openrouter;
-  return typeof openrouter?.provider === "string" ? openrouter.provider : null;
+  return typeof openrouter?.provider === "string" && openrouter.provider.length > 0
+    ? openrouter.provider
+    : null;
 }
 
 /**
@@ -246,30 +255,146 @@ function isSchemaFailure(error: unknown): boolean {
 }
 
 /**
+ * Surplus Intelligence reports the exact buyer charge on non-streamed responses
+ * as microdollars in `x-si-buyer-cost-micro` (1 USD = 1_000_000 microdollars).
+ */
+function microUsd(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") {
+    return null;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value / 1_000_000 : null;
+}
+
+/**
  * One structured language model call, billed to the house and recorded in
  * llm_usage: the daily cap and the Data usage screen both read that one table.
  * Every call writes a row, the failures included, so "what did this scan cost
  * and did it answer" is a query and never a rerun.
+ *
+ * When SURPLUS_API_KEY is set, Surplus Intelligence answers first at
+ * marketplace rates; on transport, upstream, or malformed seller output errors,
+ * OpenRouter answers if OPENROUTER_API_KEY is also configured.
  */
 export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
-  const { OPENROUTER_API_KEY, OPENROUTER_MODEL } = config();
-  if (!OPENROUTER_API_KEY) {
+  const { SURPLUS_API_KEY, SURPLUS_BASE_URL, SURPLUS_MODEL, OPENROUTER_API_KEY, OPENROUTER_MODEL } =
+    config();
+  if (!SURPLUS_API_KEY && !OPENROUTER_API_KEY) {
     throw new LlmNotConfiguredError();
   }
   await assertUnderLlmCap();
-  const openrouter = createOpenRouter({ apiKey: OPENROUTER_API_KEY });
+  if (SURPLUS_API_KEY) {
+    try {
+      return await runSurplusStructured(call, {
+        apiKey: SURPLUS_API_KEY,
+        baseURL: `${SURPLUS_BASE_URL}/v1`,
+        model: SURPLUS_MODEL,
+      });
+    } catch (error) {
+      if (!OPENROUTER_API_KEY) {
+        throw error;
+      }
+      console.warn(
+        `[llm] Surplus failed, asking OpenRouter: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+  return runOpenRouterStructured(call, {
+    apiKey: OPENROUTER_API_KEY!,
+    model: OPENROUTER_MODEL,
+  });
+}
+
+async function runSurplusStructured<T>(
+  call: LlmCall<T>,
+  route: { apiKey: string; baseURL: string; model: string },
+): Promise<T> {
+  let surplusCostUsd: number | null = null;
+  let surplusProvider: string | null = null;
+  const surplus = createOpenAICompatible({
+    name: "surplus",
+    apiKey: route.apiKey,
+    baseURL: route.baseURL,
+    supportsStructuredOutputs: true,
+    fetch: async (input, init) => {
+      const response = await fetch(input, init);
+      surplusCostUsd = microUsd(response.headers.get("x-si-buyer-cost-micro"));
+      const upstream = response.headers.get("x-si-provider");
+      surplusProvider = upstream ? `surplus:${upstream}` : null;
+      return response;
+    },
+  });
+  const requestedEffort = call.effort ?? REASONING_EFFORT;
+  const effort =
+    requestedEffort === "minimal" && /^gpt-/i.test(route.model) ? "low" : requestedEffort;
   const startedAt = Date.now();
   let result;
   try {
-    result = await withCallTimeout((abortSignal) =>
-      generateObject({
-        model: openrouter.chat(OPENROUTER_MODEL, { usage: { include: true } }),
-        schema: call.schema,
-        system: call.system,
-        prompt: call.prompt,
-        providerOptions: { openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } } },
-        abortSignal,
-      }),
+    result = await withCallTimeout(
+      (abortSignal) =>
+        generateObject({
+          model: surplus.chatModel(route.model),
+          output: "object",
+          schema: call.schema,
+          system: call.system,
+          prompt: call.prompt,
+          providerOptions: { surplus: { reasoningEffort: effort } },
+          abortSignal,
+        }),
+      call.timeoutMs,
+    );
+  } catch (error) {
+    const spent = spentOnFailure(error);
+    await record(call as LlmCall<unknown>, {
+      inputTokens: spent.input,
+      outputTokens: spent.output,
+      billedUsd: surplusCostUsd,
+      reasoningTokens: spent.reasoning,
+      model: route.model,
+      provider: surplusProvider ?? "surplus",
+      latencyMs: Date.now() - startedAt,
+      finishReason: error instanceof Error ? error.name : null,
+      schemaFailed: isSchemaFailure(error),
+      itemsAnswered: null,
+    });
+    throw error;
+  }
+  const value = call.schema.parse(withoutNulCharacters(result.object));
+  await record(call as LlmCall<unknown>, {
+    inputTokens: result.usage.inputTokens ?? 0,
+    outputTokens: result.usage.outputTokens ?? 0,
+    billedUsd: surplusCostUsd,
+    reasoningTokens: result.usage.outputTokenDetails.reasoningTokens ?? null,
+    model: result.response?.modelId ?? route.model,
+    provider: surplusProvider ?? "surplus",
+    latencyMs: Date.now() - startedAt,
+    finishReason: result.finishReason ?? null,
+    schemaFailed: false,
+    itemsAnswered: call.itemsAnswered ? call.itemsAnswered(value) : null,
+  });
+  return value;
+}
+
+async function runOpenRouterStructured<T>(
+  call: LlmCall<T>,
+  route: { apiKey: string; model: string },
+): Promise<T> {
+  const openrouter = createOpenRouter({ apiKey: route.apiKey });
+  const startedAt = Date.now();
+  let result;
+  try {
+    result = await withCallTimeout(
+      (abortSignal) =>
+        generateObject({
+          model: openrouter.chat(route.model, { usage: { include: true } }),
+          schema: call.schema,
+          system: call.system,
+          prompt: call.prompt,
+          providerOptions: {
+            openrouter: { reasoning: { effort: call.effort ?? REASONING_EFFORT } },
+          },
+          abortSignal,
+        }),
       call.timeoutMs,
     );
   } catch (error) {
@@ -279,7 +404,7 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
       outputTokens: spent.output,
       billedUsd: null,
       reasoningTokens: spent.reasoning,
-      model: OPENROUTER_MODEL,
+      model: route.model,
       provider: null,
       latencyMs: Date.now() - startedAt,
       finishReason: error instanceof Error ? error.name : null,
@@ -294,7 +419,7 @@ export async function generateStructured<T>(call: LlmCall<T>): Promise<T> {
     outputTokens: result.usage.outputTokens ?? 0,
     billedUsd: billedOf(result.providerMetadata),
     reasoningTokens: result.usage.outputTokenDetails.reasoningTokens ?? null,
-    model: result.response?.modelId ?? OPENROUTER_MODEL,
+    model: result.response?.modelId ?? route.model,
     provider: providerOf(result.providerMetadata),
     latencyMs: Date.now() - startedAt,
     finishReason: result.finishReason ?? null,

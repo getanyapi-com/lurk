@@ -79,6 +79,7 @@ const responseSchema = z.object({
     input_tokens: z.number(),
     output_tokens: z.number(),
     cost: z.number().optional(),
+    buyer_cost_micro: z.union([z.number(), z.string()]).optional(),
   }),
 });
 
@@ -88,10 +89,12 @@ export type ScoreAnswer = z.infer<typeof scoreAnswer>;
 export type Answer = NoulAnswer | ChoiceAnswer | ScoreAnswer;
 export type Answers = Record<string, Answer>;
 
-/** Raised when the instance has neither a Gateway nor an OpenRouter key, so nothing can be judged. */
+/** Raised when the instance has no Jev key configured, so nothing can be judged. */
 export class JevNotConfiguredError extends Error {
   constructor() {
-    super("Set AI_GATEWAY_API_KEY or OPENROUTER_API_KEY to let this instance judge leads.");
+    super(
+      "Set SURPLUS_API_KEY, AI_GATEWAY_API_KEY or OPENROUTER_API_KEY to let this instance judge leads.",
+    );
     this.name = "JevNotConfiguredError";
   }
 }
@@ -123,23 +126,45 @@ export type JevCall = {
  * The statuses TypeSafe's docs say to retry with backoff, and the retry count
  * the probe that measured the model ran clean with (.context/typesafe/probe3.py).
  */
-const RETRY_STATUSES = new Set([429, 529]);
+const RETRY_STATUSES = new Set([429, 503, 529]);
 const RETRIES = 3;
 
-async function post(key: string, body: string, signal: AbortSignal): Promise<Response> {
+function retryDelayMs(response: Response, attempt: number): number {
+  const retryAfter = Number(response.headers.get("retry-after"));
+  if (Number.isFinite(retryAfter) && retryAfter > 0) {
+    return Math.min(retryAfter * 1000, 10_000);
+  }
+  return 2 ** attempt * 1000;
+}
+
+async function post(
+  endpoint: string,
+  key: string,
+  body: string,
+  signal: AbortSignal,
+  retryStatuses: Set<number> = new Set([429, 529]),
+): Promise<Response> {
   for (let attempt = 0; ; attempt += 1) {
-    const response = await fetch(ENDPOINT, {
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
       body,
       signal,
     });
-    if (!RETRY_STATUSES.has(response.status) || attempt >= RETRIES) {
+    if (!retryStatuses.has(response.status) || attempt >= RETRIES) {
       return response;
     }
-    await new Promise((resolve) => setTimeout(resolve, 2 ** attempt * 1000));
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs(response, attempt)));
     signal.throwIfAborted();
   }
+}
+
+function microUsd(raw: unknown): number | undefined {
+  if (raw === null || raw === undefined || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value / 1_000_000 : undefined;
 }
 
 async function record(
@@ -179,12 +204,41 @@ async function record(
  * answered is a query, never a rerun. A Gateway failure writes its own row
  * before the call moves to OpenRouter.
  */
+const SURPLUS_POLICY_BACKOFF_MS = 15 * 60 * 1000;
+let surplusJevPausedUntil = 0;
+
+/** Clears the Surplus Jev policy backoff (for tests). */
+export function resetSurplusJevBackoff(): void {
+  surplusJevPausedUntil = 0;
+}
+
+function isSurplusPolicyRefusal(status: number, body: string): boolean {
+  return (
+    (status === 404 && body.includes("minimum_discount_not_met")) ||
+    (status === 403 && body.includes("buyer_not_in_allowlist"))
+  );
+}
+
 export async function askJev(call: JevCall): Promise<Answers> {
-  const { AI_GATEWAY_API_KEY, OPENROUTER_API_KEY } = config();
-  if (!AI_GATEWAY_API_KEY && !OPENROUTER_API_KEY) {
+  const { SURPLUS_API_KEY, SURPLUS_JEV_MODEL, AI_GATEWAY_API_KEY, OPENROUTER_API_KEY } = config();
+  const surplusEnabled = Boolean(SURPLUS_API_KEY && SURPLUS_JEV_MODEL);
+  if (!surplusEnabled && !AI_GATEWAY_API_KEY && !OPENROUTER_API_KEY) {
     throw new JevNotConfiguredError();
   }
   await assertUnderLlmCap();
+  const hasFallback = Boolean(AI_GATEWAY_API_KEY || OPENROUTER_API_KEY);
+  if (surplusEnabled && (!hasFallback || Date.now() >= surplusJevPausedUntil)) {
+    try {
+      return await askSurplus(SURPLUS_API_KEY!, SURPLUS_JEV_MODEL!, call);
+    } catch (error) {
+      if (error instanceof JevRequestTooLargeError || !hasFallback) {
+        throw error;
+      }
+      console.warn(
+        `[jev] Surplus failed, falling back: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
   if (AI_GATEWAY_API_KEY) {
     try {
       return await askGateway(AI_GATEWAY_API_KEY, call);
@@ -196,6 +250,54 @@ export async function askJev(call: JevCall): Promise<Answers> {
     }
   }
   return askOpenRouter(OPENROUTER_API_KEY!, call);
+}
+
+async function askSurplus(key: string, model: string, call: JevCall): Promise<Answers> {
+  const { SURPLUS_BASE_URL } = config();
+  const endpoint = `${SURPLUS_BASE_URL}/v1/decisions`;
+  const body = JSON.stringify({
+    state: call.state,
+    model,
+    questions: withoutNullCriteria(call.questions),
+  });
+  const startedAt = Date.now();
+  const response = await withCallTimeout((signal) => post(endpoint, key, body, signal, RETRY_STATUSES));
+  const text = await response.text();
+  if (!response.ok) {
+    await record(call, {
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+      model,
+      provider: "surplus",
+      latencyMs: Date.now() - startedAt,
+      finishReason: `http_${response.status}`,
+      answered: null,
+    });
+    if (response.status === 400 && text.includes("max_tokens_exceeded")) {
+      throw new JevRequestTooLargeError();
+    }
+    if (isSurplusPolicyRefusal(response.status, text)) {
+      surplusJevPausedUntil = Date.now() + SURPLUS_POLICY_BACKOFF_MS;
+    }
+    throw new Error(`Surplus Jev answered ${response.status}: ${text.slice(0, 200)}`);
+  }
+  const parsed = responseSchema.parse(JSON.parse(text));
+  const billedUsd =
+    microUsd(response.headers.get("x-si-buyer-cost-micro")) ??
+    microUsd(parsed.usage.buyer_cost_micro) ??
+    parsed.usage.cost;
+  await record(call, {
+    inputTokens: parsed.usage.input_tokens,
+    outputTokens: parsed.usage.output_tokens,
+    costUsd: billedUsd,
+    model: parsed.model,
+    provider: parsed.provider ? `surplus:${parsed.provider}` : "surplus",
+    latencyMs: Date.now() - startedAt,
+    finishReason: "answered",
+    answered: Object.keys(parsed.answers).length,
+  });
+  return parsed.answers;
 }
 
 async function askGateway(key: string, call: JevCall): Promise<Answers> {
@@ -270,7 +372,7 @@ async function askOpenRouter(key: string, call: JevCall): Promise<Answers> {
     questions: withoutNullCriteria(call.questions),
   });
   const startedAt = Date.now();
-  const response = await withCallTimeout((signal) => post(key, body, signal));
+  const response = await withCallTimeout((signal) => post(ENDPOINT, key, body, signal));
   const text = await response.text();
   if (!response.ok) {
     await record(call, {
