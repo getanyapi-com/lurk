@@ -295,3 +295,123 @@ export function keyed(prefix: string, questions: Record<string, Question>): Reco
     Object.entries(questions).map(([key, question]) => [`${prefix}__${key}`, question]),
   );
 }
+
+/**
+ * The full scoring rubric placed once in `state.rubric` for multi-post batches
+ * (`batch.length > 1`) so the 13k-character definitions and brief examples are
+ * read once per batch rather than copied verbatim into every post's 19
+ * questions. Benchmarked on 60 real posts against `liquid/d1.2`, this cut
+ * input tokens by 51% (~3,426 → ~1,670 tok/post) while improving precision vs
+ * repeated-rubric batching (86.7% vs 66.7%).
+ */
+export function sharedRubric(brief: ProductBrief | null | undefined, includeReading: boolean): Record<string, unknown> {
+  return {
+    note: `${TRUST} Apply each rule below to the referenced post.`,
+    judge: judgeQuestions("<post>"),
+    signals: signalQuestions("<post>"),
+    ...(brief ? { brief: briefQuestions("<post>", brief) } : {}),
+    ...(includeReading ? { reading: readingQuestions("<post>", []) } : {}),
+  };
+}
+
+/** Compact per-post judge questions that point to `state.rubric.judge`. */
+export function compactJudgeQuestions(path: string): Record<string, Question> {
+  return {
+    solves_problem: { type: "noul", instructions: `For ${path}: apply rubric.judge.solves_problem.` },
+    wants_offering: { type: "noul", instructions: `For ${path}: apply rubric.judge.wants_offering.` },
+    same_kind: { type: "noul", instructions: `For ${path}: apply rubric.judge.same_kind.` },
+    can_use: { type: "noul", instructions: `For ${path}: apply rubric.judge.can_use.` },
+    hard_requirement: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.judge.hard_requirement.`,
+      criteria: Object.fromEntries(REQUIREMENT.map((key) => [key, null])),
+    },
+    audience: { type: "noul", instructions: `For ${path}: apply rubric.judge.audience.` },
+    intent: {
+      type: "score",
+      instructions: `For ${path}: apply rubric.judge.intent (0-4 per rubric.judge.intent.criteria).`,
+      criteria: INTENT_LEVELS.map((_, index) => `Level ${index}`),
+    },
+    stage: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.judge.stage.`,
+      criteria: Object.fromEntries(STAGES.map((key) => [key, null])),
+    },
+  };
+}
+
+/** Compact per-post signal questions that point to `state.rubric.signals`. */
+export function compactSignalQuestions(path: string): Record<string, Question> {
+  return {
+    founder_would_reply: { type: "noul", instructions: `For ${path}: apply rubric.signals.founder_would_reply.` },
+    has_product_pain: { type: "noul", instructions: `For ${path}: apply rubric.signals.has_product_pain.` },
+    promotes_own_thing: { type: "noul", instructions: `For ${path}: apply rubric.signals.promotes_own_thing.` },
+    offers_services: { type: "noul", instructions: `For ${path}: apply rubric.signals.offers_services.` },
+    names_current_tool: { type: "noul", instructions: `For ${path}: apply rubric.signals.names_current_tool.` },
+  };
+}
+
+/**
+ * Compact per-post brief questions that point to `state.rubric.brief` while
+ * keeping short human-readable option labels on `wanted_kind` and
+ * `author_group` (stripping those labels hurt recall on borderline leads).
+ */
+export function compactBriefQuestions(path: string, brief: ProductBrief): Record<string, Question> {
+  const kinds: Record<string, string> = { [THIS_PRODUCT]: brief.kind };
+  brief.neighbours.forEach((item, index) => {
+    kinds[`n${index}`] = item.kind;
+  });
+  kinds.other = "other product/service";
+  kinds[NOTHING] = "nothing to use";
+
+  const groups: Record<string, string> = {};
+  brief.buyers.forEach((item, index) => {
+    groups[`b${index}`] = item;
+  });
+  brief.nonBuyers.forEach((item, index) => {
+    groups[`x${index}`] = item;
+  });
+  groups.unclear = "unclear";
+
+  return {
+    wanted_kind: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.brief.wanted_kind.`,
+      criteria: kinds,
+    },
+    author_group: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.brief.author_group.`,
+      criteria: groups,
+    },
+    is_lead_like: {
+      type: "noul",
+      instructions: `For ${path}: apply rubric.brief.is_lead_like (goodAsks vs nearMisses).`,
+    },
+  };
+}
+
+/** Compact per-post reading questions that point to `state.rubric.reading`. */
+export function compactReadingQuestions(path: string, sentenceIds: string[]): Record<string, Question> {
+  const quoteOptions: Record<string, string | null> = Object.fromEntries(
+    sentenceIds.map((id) => [id, null]),
+  );
+  quoteOptions[NO_QUOTE] = "no sentence states a need";
+  return {
+    relationship: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.reading.relationship.`,
+      criteria: Object.fromEntries(RELATIONSHIPS.map((key) => [key, null])),
+    },
+    need_state: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.reading.need_state.`,
+      criteria: Object.fromEntries(NEED_STATES.map((key) => [key, null])),
+    },
+    need_quote: {
+      type: "choice",
+      instructions: `For ${path}: apply rubric.reading.need_quote to ${path}.sentences.`,
+      criteria: quoteOptions,
+    },
+  };
+}

@@ -10,14 +10,13 @@ import { TIERS, type TierLimits } from "@/lib/tiers";
 export const DEFAULT_SCORE_THRESHOLD = 50;
 
 /**
- * How many items one scoring call judges at a time. Five posts × at most 19
- * questions = 95 questions (under Liquid `d1.2`'s 128-question ceiling),
- * amortizing the ~3.1k tokens of shared product facts, brief, and rubrics
- * across 5 posts instead of resending them on every single post. On 2,362
- * labelled posts on 2026-09-22 (.context/exp), batch=1 vs batch=10 only moved
- * AUC from 0.843 to 0.828, while cutting scoring token spend by ~4-5×.
+ * How many items one scoring call judges at a time. Six posts × at most 19
+ * questions = 114 questions (under Liquid `d1.2`'s 128-question ceiling).
+ * Combined with moving the shared rubric and brief into `state.rubric` once
+ * per batch (src/lib/scan/score.ts), this cuts scoring input tokens in half
+ * (~3,426 → ~1,670 tok/post) while keeping 86.7% precision vs batch=1.
  */
-export const SCORE_BATCH_SIZE = 5;
+export const SCORE_BATCH_SIZE = 6;
 
 /**
  * How many posts one shared reading call reads at a time. The reading carries

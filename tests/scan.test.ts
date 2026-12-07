@@ -294,6 +294,8 @@ describe("judging a batch", () => {
     expect(asked).not.toHaveProperty("p0__relationship");
     expect(asked).toHaveProperty("p0__solves_problem");
     expect(asked).toHaveProperty("p1__relationship");
+    expect(askJev.mock.calls[0][0].state).toHaveProperty("rubric.judge");
+    expect(askJev.mock.calls[0][0].state).toHaveProperty("rubric.reading");
   });
 
   it("asks the brief's questions only for a product that has a brief", async () => {
