@@ -1219,6 +1219,45 @@ describeDb("the X pipeline against a database", () => {
     expect(dailyJob.runAt.getTime()).toBeLessThan(Date.now() + 2 * 24 * HOUR);
   });
 
+  it("runs again within the hour when a search gets no answer, for only that search, a few times a day", async () => {
+    const { AnyAPIError } = await import("@getanyapi/sdk");
+    const rival = uniqueRival();
+    const { project } = await fixture([rival]);
+    await openX(project.id);
+    const drop = () => db().delete(schema.jobs).where(orm.eq(schema.jobs.projectId, project.id));
+    const minutesToNext = async () => {
+      const [next] = await queued(project.id, "x_scan");
+      return (next.runAt.getTime() - Date.now()) / 60_000;
+    };
+    // Every rival search is refused, and the others answer with nothing.
+    const refuse = (family: Family) =>
+      search.mockImplementation(async (input: { query: string }) => {
+        if (familyOfQuery(input.query) === family) throw new AnyAPIError("key_pacing_queue_full", 429);
+        return page([]);
+      });
+    refuse("rival");
+    await drop();
+    await run.runXScan(project.id, null);
+    expect(await minutesToNext()).toBeLessThan(60);
+
+    // The one still owed is asked again, still as the first look that reads a month. The answered ones are not.
+    const { xQuiet } = await import("@/lib/x/quiet");
+    expect((await xQuiet(project.id)).quiet).toBe(false);
+    await forgetPages(project.id);
+    search.mockClear();
+    refuse("rival");
+    await drop();
+    await run.runXScan(project.id, null);
+    expect(new Set(search.mock.calls.map(([input]) => familyOfQuery((input as { query: string }).query)))).toEqual(new Set(["rival"]));
+
+    // X's sources down all day: after six runs the plan's own schedule takes over.
+    for (let more = 0; more < 4; more += 1) {
+      await drop();
+      await run.runXScan(project.id, null);
+    }
+    expect(await minutesToNext()).toBeGreaterThan(12 * 60);
+  });
+
   it("reads a month page by page on the first look, and one page a day after on free", async () => {
     const rival = uniqueRival();
     const { project } = await fixture([rival]);

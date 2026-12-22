@@ -305,8 +305,29 @@ export function rivalSeeds(competitors: string[], ownNames: string[]): string[] 
   return seeds;
 }
 
+/** Shorter than this, a name run together is another word: "x api" gives xapi, a learning standard. */
+const MIN_JOINED_CHARS = 6;
+
+/**
+ * A rival as people type it: its name and, when that is several words, the same
+ * run together, since X matches neither for the other. The day twitterapi.io
+ * closed, six people asked on X for "a good alternative to twitterapi", and a
+ * search for "twitter api" found none of them (2026-12-21).
+ */
+export function spellings(rival: string): string[] {
+  const joined = rival.replaceAll(" ", "");
+  return joined !== rival && joined.length >= MIN_JOINED_CHARS ? [rival, joined] : [rival];
+}
+
+/** Rivals in every spelling, and back: the rivals a trimmed group still names. */
+const spelled = (rivals: string[]) => rivals.flatMap(spellings);
+const stillNamed = (rivals: string[], kept: string[]) => rivals.filter((rival) => kept.includes(rival));
+
 function coinedRivalLane(rivals: string[]): CompiledLane | null {
-  return laneOf("rival", [rivals, RIVAL_WORDS], ([kept]) => ({ label: `Leaving or weighing ${listed(kept)}`, seeds: kept }));
+  return laneOf("rival", [spelled(rivals), RIVAL_WORDS], ([kept]) => {
+    const seeds = stillNamed(rivals, kept);
+    return { label: `Leaving or weighing ${listed(seeds)}`, seeds };
+  });
 }
 
 function commonRivalLane(rival: string): CompiledLane | null {
@@ -357,7 +378,7 @@ export function compileRivalLanes(seeds: string[], ordinary: Iterable<string> = 
   };
   for (const entity of coinedRivals(seeds, ordinary)) {
     const next = [...current, entity];
-    const fits = next.length <= MAX_RIVALS_PER_LANE && bodyOf([next, RIVAL_WORDS]).length <= MAX_LANE_BODY_CHARS;
+    const fits = next.length <= MAX_RIVALS_PER_LANE && bodyOf([spelled(next), RIVAL_WORDS]).length <= MAX_LANE_BODY_CHARS;
     if (!fits) flush();
     current.push(entity);
   }
@@ -435,7 +456,10 @@ export const RIVAL_REQUEST_WORDS = REQUEST_WORDS.filter((term) => term !== "alte
 export function compileRivalRequestLane(rivals: string[], ordinary: Iterable<string> = []): CompiledLane | null {
   const coined = coinedRivals(rivals, ordinary).slice(0, MAX_RIVALS_PER_LANE);
   if (coined.length === 0) return null;
-  return laneOf("request", [coined, RIVAL_REQUEST_WORDS], ([kept]) => ({ label: `Asking about ${listed(kept)}`, seeds: kept }));
+  return laneOf("request", [spelled(coined), RIVAL_REQUEST_WORDS], ([kept]) => {
+    const seeds = stillNamed(coined, kept);
+    return { label: `Asking about ${listed(seeds)}`, seeds };
+  });
 }
 
 /**
