@@ -10,13 +10,18 @@ import { TIERS, type TierLimits } from "@/lib/tiers";
 export const DEFAULT_SCORE_THRESHOLD = 50;
 
 /**
- * How many items one scoring call judges at a time. Six posts × at most 19
- * questions = 114 questions (under Liquid `d1.2`'s 128-question ceiling).
- * Combined with moving the shared rubric and brief into `state.rubric` once
- * per batch (src/lib/scan/score.ts), this cuts scoring input tokens in half
- * (~3,426 → ~1,670 tok/post) while keeping 86.7% precision vs batch=1.
+ * How many items one scoring call judges at a time. One: the other posts in a
+ * request are distractors to the one being asked about, and on 2,362 labelled
+ * posts on 2026-09-22 the same questions told good from bad at 0.843 AUC one
+ * post at a time against 0.828 ten at a time (.context/exp). At Jev's price the
+ * product facts sent again with every post cost under a cent a thousand.
+ *
+ * Six a request, each question cut to a pointer at one shared rubric, ran for
+ * two weeks in December 2026. It halved the tokens and the leads: of 50 good
+ * ones the judge found one post at a time, the same model asked six at a time
+ * found 25 (2026-12-21, graded blind).
  */
-export const SCORE_BATCH_SIZE = 6;
+export const SCORE_BATCH_SIZE = 1;
 
 /**
  * How many posts one shared reading call reads at a time. The reading carries
