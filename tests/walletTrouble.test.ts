@@ -17,6 +17,7 @@ describe("what a failed call says about the wallet", () => {
     ["a sign-in that was ended", new AuthenticationError("x", 401, undefined, "token_revoked"), "reconnect"],
     ["a refresh that is refused", new TokenRequestError(400), "reconnect"],
     ["a token that ran out during a long job", new AuthenticationError("x", 401, undefined, "token_expired"), null],
+    ["AnyAPI failing to look the token up", new AuthenticationError("x", 401, undefined, "unauthorized"), null],
     ["AnyAPI's sign-in being down", new TokenRequestError(503), null],
     ["Reddit being down", new UpstreamError("x", 502, undefined, "all_providers_failed"), null],
   ])("%s", (_name, error, trouble) => {
@@ -87,9 +88,14 @@ describeDb("a connected wallet that refuses to pay", () => {
     expect((await anyapi.clientForUser(user.id)).funding).toBe("house");
   });
 
-  it("whose connection AnyAPI ended asks its owner to connect again", async () => {
+  it("whose connection AnyAPI ended asks its owner to connect again, and is asked twice before it says so", async () => {
     const user = await owner(-60);
-    answer = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    const refused = () => Response.json({ error: "invalid_grant" }, { status: 400 });
+    const renewed = () =>
+      Response.json({ access_token: "a", refresh_token: "r", expires_in: -60, scope: "run", token_type: "Bearer" });
+    const answers = [refused, renewed];
+    answer = () => (answers.shift() ?? refused)();
+    expect((await anyapi.clientForUser(user.id)).funding).toBe(`wallet:${user.id}`);
 
     await expect(anyapi.clientForUser(user.id)).rejects.toMatchObject({ trouble: "reconnect" });
 
@@ -117,8 +123,26 @@ describeDb("a connected wallet that refuses to pay", () => {
     expect(await anyapi.walletTroubleFor(user.id)).toBeNull();
   });
 
+  it("is not blamed for what a job hears on the connection it replaced", async () => {
+    const user = await owner();
+    const before = await anyapi.clientForUser(user.id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await anyapi.saveWalletTokens(user.id, { access_token: "new", refresh_token: "new", expires_in: 3600, scope: "run" });
+    answer = () => Response.json({ error: "this sign-in has ended", code: "token_revoked" }, { status: 401 });
+
+    await expect(before.call(() => before.client.reddit.search({ query: "x" }))).rejects.toMatchObject({ trouble: "reconnect" });
+
+    expect(await anyapi.walletTroubleFor(user.id)).toBeNull();
+  });
+
   it("is checked at once, for free, when its owner says they added funds", async () => {
     const user = await owner();
+    answer = refusal("grant_cap_exceeded");
+    await expect(search(user.id)).rejects.toThrow();
+    answer = () => Response.json({ usd: 5 });
+    // Money is not what a used-up limit lacks.
+    expect(await anyapi.walletHasMoneyAgain(user.id)).toBe(false);
+    await refusedDaysAgo(user.id, 1);
     answer = refusal("insufficient_balance");
     await expect(search(user.id)).rejects.toThrow();
 
@@ -152,30 +176,45 @@ describeDb("a connected wallet that refuses to pay", () => {
     await db()
       .insert(schema.alerts)
       .values({ projectId: project.id, channel: "email", target: "a@example.com", cadence: "daily" });
-    // Long before any other file's jobs, so this queue's next claim is this one.
     const [job] = await db()
       .insert(schema.jobs)
-      .values({ kind: "insights", projectId: project.id, runAt: new Date(0), startedAt: new Date() })
+      .values({ kind: "competitor_scan", projectId: project.id, startedAt: new Date() })
       .returning();
     answer = refusal("insufficient_balance");
-    const original = JOB_HANDLERS.insights;
-    JOB_HANDLERS.insights = async () => {
+    const original = JOB_HANDLERS.competitor_scan;
+    JOB_HANDLERS.competitor_scan = async () => {
       await search(user.id);
     };
+    const stored = async () => (await db().select().from(schema.jobs).where(eq(schema.jobs.id, job.id)))[0];
     try {
       await runClaimedJob(job);
+      expect(await stored()).toMatchObject({ startedAt: null, finishedAt: null });
+      expect((await stored()).error).toContain("Your AnyAPI wallet is empty");
+      expect((await stored()).runAt.getTime()).toBeLessThanOrEqual(Date.now());
+
+      // Refused again after the house has paid for this project today: it waits for the free plan's next day.
+      await db()
+        .insert(schema.usageLedger)
+        .values({ projectId: project.id, sku: "reddit.search", costUsd: "0.0003", fundedBy: "house" });
+      await refusedDaysAgo(user.id, 1);
+      await db().update(schema.jobs).set({ startedAt: job.startedAt }).where(eq(schema.jobs.id, job.id));
+      await runClaimedJob(job);
+      expect((await stored()).runAt.getTime()).toBeGreaterThan(Date.now());
     } finally {
-      JOB_HANDLERS.insights = original;
+      JOB_HANDLERS.competitor_scan = original;
     }
 
-    const stored = async () => (await db().select().from(schema.jobs).where(eq(schema.jobs.id, job.id)))[0];
-    expect(await stored()).toMatchObject({ startedAt: null, finishedAt: null });
-    expect((await stored()).error).toContain("Your AnyAPI wallet is empty");
-
-    // Nobody has opened lurk for two weeks: held, as it is for anyone on the free plan.
-    await db().update(schema.jobs).set({ runAt: new Date(0) }).where(eq(schema.jobs.id, job.id));
-    expect((await claimNextJob())?.id).not.toBe(job.id);
-    await db().update(schema.users).set({ lastSeenAt: new Date() }).where(eq(schema.users.id, user.id));
-    expect((await claimNextJob())?.id).toBe(job.id);
-  });
+    // Claimed as of a time before every other file's jobs, so the only one due is this one.
+    const then = new Date("1980-01-02T00:00:00Z");
+    await db().update(schema.jobs).set({ runAt: new Date("1980-01-01T00:00:00Z") }).where(eq(schema.jobs.id, job.id));
+    try {
+      // Nobody has opened lurk for two weeks: held, as it is for anyone on the free plan.
+      expect(await claimNextJob(then)).toBeNull();
+      await db().update(schema.users).set({ lastSeenAt: then }).where(eq(schema.users.id, user.id));
+      expect((await claimNextJob(then))?.id).toBe(job.id);
+    } finally {
+      await db().delete(schema.users).where(eq(schema.users.id, user.id));
+    }
+    // The job registry loads the whole app, which takes seconds on a busy machine.
+  }, 30_000);
 });

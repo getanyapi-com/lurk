@@ -47,7 +47,9 @@ export class WalletRefusedError extends Error {
 /**
  * What a failed call says about the wallet, or null when it says nothing: an
  * outage, a bad query, or an access token that ran out while a long job held
- * it, which the next job refreshes.
+ * it, which the next job refreshes. Of the 401s only a revoked token counts:
+ * AnyAPI also answers 401 when it could not look a token up, and a connection
+ * that is really gone fails its next refresh within the hour.
  */
 export function walletTroubleOf(error: unknown): WalletTrouble | null {
   if (error instanceof TokenRequestError) {
@@ -59,7 +61,7 @@ export function walletTroubleOf(error: unknown): WalletTrouble | null {
   if (error.status === 402) {
     return error.code === "grant_cap_exceeded" ? "limit" : "balance";
   }
-  return error.status === 401 && error.code !== "token_expired" ? "reconnect" : null;
+  return error.code === "token_revoked" ? "reconnect" : null;
 }
 
 /** For a catch that carries on without one call: a wallet that refuses is not one lost call. */

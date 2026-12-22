@@ -3,7 +3,7 @@ import { WalletPanel } from "@/components/WalletPanel";
 import { walletConnection } from "@/lib/anyapi";
 import { requireLocalUser } from "@/lib/auth";
 import { config } from "@/lib/config";
-import { presetFor, settingsForPreset } from "@/lib/settings/resolve";
+import { settingsForUser } from "@/lib/settings/resolve";
 import { xEnabledFor } from "@/lib/x/enabled";
 import { SettingsTabs } from "@/components/settings/SettingsTabs";
 
@@ -17,10 +17,9 @@ type ScanningSettingsPageProps = { searchParams: Promise<{ project?: string }> }
 export default async function ScanningSettingsPage({ searchParams }: ScanningSettingsPageProps) {
   const user = await requireLocalUser();
   const { project } = await searchParams;
-  // The connection the wallet panel shows is also what decides the preset, so
-  // it is read once for both.
-  const connection = await walletConnection(user.id);
-  const resolved = await settingsForPreset(user.id, presetFor(connection ? "connected" : "free", config().SELF_HOSTED));
+  // What a save here is held to, so the form offers nothing it would then drop:
+  // a wallet that refuses to pay leaves its owner on the free plan's choices.
+  const [connection, resolved] = await Promise.all([walletConnection(user.id), settingsForUser(user.id)]);
 
   return (
     <div className="flex max-w-3xl flex-col gap-6">

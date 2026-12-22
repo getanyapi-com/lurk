@@ -169,11 +169,23 @@ export async function walletTroubleFor(userId: string): Promise<{ trouble: Walle
   return row?.trouble && row.since ? { trouble: row.trouble, since: row.since } : null;
 }
 
-async function setTrouble(userId: string, trouble: WalletTrouble | null): Promise<void> {
+type WalletRow = typeof walletConnections.$inferSelect;
+
+/**
+ * Writes down whether this connection pays. Only this one: a job that started
+ * before its owner connected again holds a connection AnyAPI has since ended,
+ * and what it is told says nothing about the new one.
+ */
+async function setTrouble(row: WalletRow, trouble: WalletTrouble | null): Promise<void> {
   await db()
     .update(walletConnections)
     .set({ trouble, troubleAt: trouble ? new Date() : null })
-    .where(eq(walletConnections.userId, userId));
+    .where(
+      and(
+        eq(walletConnections.userId, row.userId),
+        lt(walletConnections.connectedAt, new Date(row.connectedAt.getTime() + 1)),
+      ),
+    );
 }
 
 /**
@@ -181,7 +193,7 @@ async function setTrouble(userId: string, trouble: WalletTrouble | null): Promis
  * and thrown as WalletRefusedError, whatever shape it came in; anything else
  * that fails is thrown as it was.
  */
-async function onWallet<T>(userId: string, work: () => Promise<T>): Promise<T> {
+async function onWallet<T>(row: WalletRow, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
@@ -189,12 +201,10 @@ async function onWallet<T>(userId: string, work: () => Promise<T>): Promise<T> {
     if (!trouble) {
       throw error;
     }
-    await setTrouble(userId, trouble);
+    await setTrouble(row, trouble);
     throw new WalletRefusedError(trouble);
   }
 }
-
-type WalletRow = typeof walletConnections.$inferSelect;
 
 function freshAccessToken(row: WalletRow, key: string): string | null {
   const fresh =
@@ -202,6 +212,21 @@ function freshAccessToken(row: WalletRow, key: string): string | null {
     row.accessTokenExpiresAt &&
     row.accessTokenExpiresAt.getTime() - EXPIRY_SKEW_MS > Date.now();
   return fresh && row.accessToken ? decryptSecret(row.accessToken, key) : null;
+}
+
+const REFRESH_AGAIN_MS = 1000;
+
+/** AnyAPI answers a refresh it could not look up just as it answers one it refuses, so a refusal is asked about twice. */
+async function refreshAskingTwice(refreshToken: string) {
+  try {
+    return await refreshTokens(refreshToken);
+  } catch (error) {
+    if (!walletTroubleOf(error)) {
+      throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, REFRESH_AGAIN_MS));
+    return refreshTokens(refreshToken);
+  }
 }
 
 /**
@@ -230,7 +255,7 @@ async function walletAccessToken(row: WalletRow): Promise<string | null> {
     if (stored) {
       return stored;
     }
-    const tokens = await refreshTokens(decryptSecret(locked.refreshToken, key));
+    const tokens = await refreshAskingTwice(decryptSecret(locked.refreshToken, key));
     await tx
       .update(walletConnections)
       .set({
@@ -268,8 +293,7 @@ export async function saveWalletTokens(
 
 /** A client on this wallet. Its first answer after a refusal says the wallet pays again. */
 async function walletClient(row: WalletRow): Promise<FundedClient | null> {
-  const { userId } = row;
-  const token = await onWallet(userId, () => walletAccessToken(row));
+  const token = await onWallet(row, () => walletAccessToken(row));
   if (!token) {
     return null;
   }
@@ -277,13 +301,13 @@ async function walletClient(row: WalletRow): Promise<FundedClient | null> {
   let troubled = row.trouble !== null;
   return {
     client,
-    funding: `wallet:${userId}`,
+    funding: `wallet:${row.userId}`,
     call: (fn) =>
-      onWallet(userId, async () => {
+      onWallet(row, async () => {
         const answered = await call(fn);
         if (troubled) {
           troubled = false;
-          await setTrouble(userId, null);
+          await setTrouble(row, null);
         }
         return answered;
       }),
@@ -340,15 +364,16 @@ const ONE_SCAN_USD = 0.01;
  */
 export async function walletHasMoneyAgain(userId: string): Promise<boolean> {
   const row = await walletConnection(userId);
-  const wallet = row ? await walletClient(row) : null;
-  if (!wallet) {
+  // A balance says nothing about a limit that is used up or a connection that ended.
+  const wallet = row?.trouble === "balance" ? await walletClient(row) : null;
+  if (!row || !wallet) {
     return false;
   }
-  const { usd } = await onWallet(userId, () => wallet.client.balance());
+  const { usd } = await onWallet(row, () => wallet.client.balance());
   if (usd < ONE_SCAN_USD) {
     return false;
   }
-  await setTrouble(userId, null);
+  await setTrouble(row, null);
   return true;
 }
 

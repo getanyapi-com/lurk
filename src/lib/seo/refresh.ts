@@ -19,6 +19,7 @@ import { inFlight } from "@/lib/inFlight";
 import { evaluationsFor, judgePosts, unjudged } from "@/lib/scan/judging";
 import { requireScanProject, type ScanProject } from "@/lib/scan/project";
 import { tierForUser } from "@/lib/tier";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import { googleQuery, googleSearch } from "./fetch";
 import { redditThread } from "./links";
 import { seoSettings } from "./limits";
@@ -45,7 +46,8 @@ async function readThread(
   try {
     const result = await fetchPost(ctx, url, ctx.maxAgeMs);
     return { post: result.value[0] ?? null, costUsd: result.costUsd };
-  } catch {
+  } catch (error) {
+    rethrowRefusal(error);
     return { post: null, costUsd: 0 };
   }
 }

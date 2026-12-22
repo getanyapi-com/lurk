@@ -1,4 +1,4 @@
-import { enqueueJob, writeProgress } from "@/jobs/enqueue";
+import { enqueueOnce, writeProgress } from "@/jobs/enqueue";
 import { clientForUser } from "@/lib/anyapi";
 import type { FetchContext } from "@/lib/reddit/fetch";
 import { fetchPost } from "@/lib/reddit/skus";
@@ -172,7 +172,8 @@ export async function runScan(projectId: string, jobId: string): Promise<ScanOut
     jobId,
     retrieval.gaps.length === 0 ? "Finished" : `Finished. ${retrieval.gaps.join(" ")}`,
   );
-  await enqueueJob("scan", projectId, cadence.nextRunAt(new Date()));
+  // A scan asked for while this one ran is waiting already, and keeps its place.
+  await enqueueOnce("scan", cadence.nextRunAt(new Date()), projectId);
   return {
     candidates: candidates.length,
     read: full.length,

@@ -438,6 +438,20 @@ describeDb("runScan against a database", () => {
     expect((await runScan(row.id, randomUUID())).gaps).toHaveLength(1);
   });
 
+  it("keeps a scan that was asked for while it ran, and books the next one only when none waits", async () => {
+    const row = await project();
+    fetchSearch.mockResolvedValue({ value: { posts: [], nextCursor: null }, reused: true, costUsd: 0 });
+    const waiting = () => db().select().from(schema.jobs).where(eq(schema.jobs.projectId, row.id));
+    const askedAt = new Date(Date.now() - 1000);
+    await db().insert(schema.jobs).values({ kind: "scan", projectId: row.id, runAt: askedAt });
+    await runScan(row.id, randomUUID());
+    expect((await waiting()).map((job) => job.runAt)).toEqual([askedAt]);
+
+    await db().delete(schema.jobs).where(eq(schema.jobs.projectId, row.id));
+    await runScan(row.id, randomUUID());
+    expect((await waiting())[0].runAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it("stops at once on a wallet that refuses to pay, instead of calling it a gap", async () => {
     const row = await project();
     fetchSearch.mockRejectedValue(new WalletRefusedError("balance"));

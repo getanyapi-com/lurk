@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { jobs } from "@/db/schema";
+import { jobs, usageLedger } from "@/db/schema";
 import { walletInUse } from "@/lib/anyapi";
 import { config } from "@/lib/config";
 import { WalletRefusedError } from "@/lib/walletTrouble";
@@ -293,12 +293,41 @@ async function finish(job: Job, lease: Lease, error: string | null): Promise<boo
  * stays on the row for whoever reads it, and the claim clears it. If this
  * write fails too, the lease simply runs out and the job is claimed again.
  */
-async function release(job: Job, lease: Lease, error: string, waitMs = TRANSIENT_RETRY_MS): Promise<void> {
+async function release(
+  job: Job,
+  lease: Lease,
+  error: string,
+  runAt = new Date(Date.now() + TRANSIENT_RETRY_MS),
+): Promise<void> {
   await db()
     .update(jobs)
-    .set({ startedAt: null, runAt: new Date(Date.now() + waitMs), error })
+    .set({ startedAt: null, runAt, error })
     .where(heldBy(job, lease))
     .catch(() => undefined);
+}
+
+/**
+ * When the free plan runs a job a wallet refused: now, unless the house has
+ * already paid for this project today. Then it is the kind's own next time, so
+ * a wallet connected again and again does not buy a free scan each time.
+ */
+async function freeTurn(job: Job): Promise<Date> {
+  const now = new Date();
+  if (!job.projectId || !ATTENDED_KINDS.includes(job.kind)) {
+    return now;
+  }
+  const [paid] = await db()
+    .select({ id: usageLedger.id })
+    .from(usageLedger)
+    .where(
+      and(
+        eq(usageLedger.projectId, job.projectId),
+        eq(usageLedger.fundedBy, "house"),
+        gte(usageLedger.at, new Date(now.getTime() - ATTENDED_FOR_MS)),
+      ),
+    )
+    .limit(1);
+  return paid ? ((await nextRunAt(job)) ?? now) : now;
 }
 
 /**
@@ -336,10 +365,10 @@ export async function runClaimedJob(job: Job): Promise<void> {
       return;
     }
     // The refusal is on record, so the owner is on the free plan from here: the
-    // same job is due again at once, and the queue decides whether that plan
-    // runs it now or holds it until somebody visits.
+    // same job waits its turn there, and the queue decides whether that plan
+    // runs it or holds it until somebody visits.
     if (error instanceof WalletRefusedError) {
-      await release(job, lease, reasonFor(error), 0);
+      await release(job, lease, reasonFor(error), await freeTurn(job));
       return;
     }
     if (await finish(job, lease, reasonFor(error))) {

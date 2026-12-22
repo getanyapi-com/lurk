@@ -4,6 +4,7 @@ import { db } from "@/db";
 import { searchRuns, usageLedger } from "@/db/schema";
 import type { FundedClient, Funding } from "@/lib/anyapi";
 import { assertHouseDataUnderCap } from "@/lib/usage";
+import { WalletRefusedError } from "@/lib/walletTrouble";
 import { paced } from "./pace";
 /** One search_runs row per kind of thing we fetch, on Reddit or on Google. */
 export type FetchKind =
@@ -144,8 +145,16 @@ export async function fetchShared<T>(input: SharedFetch<T>): Promise<SharedResul
   const flightKey = JSON.stringify(key);
   const flying = inFlightRuns.get(flightKey) as Promise<Bought<T>> | undefined;
   if (flying) {
-    const bought = await flying;
-    return reuse(bought, bought.value);
+    try {
+      const bought = await flying;
+      return await reuse(bought, bought.value);
+    } catch (error) {
+      // The wallet that was buying it refused, which may be another person's: this caller pays for itself.
+      if (error instanceof WalletRefusedError) {
+        return fetchShared(input);
+      }
+      throw error;
+    }
   }
 
   const buying = buy(input, key);
