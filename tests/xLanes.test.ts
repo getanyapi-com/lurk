@@ -40,13 +40,25 @@ describe("X rival lanes", () => {
   it("binds coined rivals to the words people leave or weigh them in, which covers every old quoted phrase", () => {
     const [lane] = compileRivalLanes(["calendly", "acuity scheduling"]);
     expect(lane.body).toBe(
-      `(calendly OR "acuity scheduling") (${RIVAL_WORDS.map((word) => (word.includes(" ") ? `"${word}"` : word)).join(" OR ")}) lang:en -filter:retweets`,
+      `(calendly OR "acuity scheduling" OR acuityscheduling) (${RIVAL_WORDS.map((word) => (word.includes(" ") ? `"${word}"` : word)).join(" OR ")}) lang:en -filter:retweets`,
     );
-    expect(lane.terms).toEqual([["calendly", "acuity scheduling"], RIVAL_WORDS]);
+    expect(lane.terms).toEqual([["calendly", "acuity scheduling", "acuityscheduling"], RIVAL_WORDS]);
     expect(lane.family).toBe("rival");
     expect(() => assertLane(`${lane.body} since_time:1790000000`)).not.toThrow();
     // "alternative to calendly" holds both calendly and alternative, so the AND finds it.
     expect(lane.terms[1]).toContain("alternative");
+  });
+
+  it("searches a rival of several words run together too, and still counts it as one rival", () => {
+    const [lane] = compileRivalLanes(["twitter api", "x api", "apify"]);
+    // Not xapi: run together, a name that short is some other word.
+    expect(lane.terms[0]).toEqual(["twitter api", "twitterapi", "x api", "apify"]);
+    expect(lane.body).toContain('("twitter api" OR twitterapi OR "x api" OR apify)');
+    expect(lane.seeds).toEqual(["twitter api", "x api", "apify"]);
+    expect(lane.label).toBe("Leaving or weighing twitter api, x api, apify");
+    const request = compileRivalRequestLane(["twitter api", "apify"]);
+    expect(request?.terms[0]).toEqual(["twitter api", "twitterapi", "apify"]);
+    expect(request?.seeds).toEqual(["twitter api", "apify"]);
   });
 
   it("gives a common-word rival its own lane of noun-bound phrases, never a shared group or a bare name", () => {

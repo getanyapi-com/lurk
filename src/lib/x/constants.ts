@@ -9,7 +9,7 @@
 /** Bumped whenever a question, a gate or the judge's state changes. Never Reddit's SCORER_VERSION. */
 export const X_SCORER_VERSION = "x-2026-09-28.3";
 /** Bumped whenever the lane templates change, so every project recompiles its lanes. */
-export const X_LANES_VERSION = "x-lanes-2026-10-12.2";
+export const X_LANES_VERSION = "x-lanes-2026-12-21.1";
 /** Bumped whenever the reply check's prompt or its decision changes. */
 export const X_REPLY_VERSION = "x-reply-2026-09-28.1";
 /**
@@ -67,6 +67,16 @@ export const FIRST_LOOK_PAGES = 10;
  * At most about $0.09 a project, once.
  */
 export const FIRST_LOOK_EXTRA = { pages: 30, parents: 40, judged: 200, profiles: 20, replyChecks: 20 } as const;
+/**
+ * When a scan in which some search got no answer runs again, and how many scans
+ * a day may be booked that way. X's sources refuse in spells, a third of all
+ * searches for days in December 2026, and a search refused on a daily plan
+ * waited a day for its next try, or a week when the others found X quiet.
+ */
+export const UNANSWERED_RETRY_MINUTES = 45;
+export const UNANSWERED_RUNS_PER_DAY = 6;
+/** What such a run is stored as, and what the tab says of it before the time of the next check. */
+export const SEARCHES_UNANSWERED = "Some X searches got no answer.";
 /** The widest window a recurring scan asks for; an empty page grows its window up to this. */
 export const MAX_WINDOW_HOURS = 72;
 /** How far each window reaches back over the last one, for posts the index was slow to show. */

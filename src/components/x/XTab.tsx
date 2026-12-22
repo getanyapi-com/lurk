@@ -19,7 +19,7 @@ import { errorSentence, relativeAge, relativeUntil } from "@/lib/format";
 import { WalletNotice } from "@/components/wallet/WalletNotice";
 import { limitsForUser } from "@/lib/tier";
 import { DAY_MS } from "@/lib/time";
-import { QUIET_RECHECK_DAYS } from "@/lib/x/constants";
+import { QUIET_RECHECK_DAYS, SEARCHES_UNANSWERED } from "@/lib/x/constants";
 import { X_PRIORITY_FLOOR } from "@/lib/x/priority";
 import { allowanceFor } from "@/lib/throttle";
 import { withParams } from "@/lib/url";
@@ -60,6 +60,10 @@ function ScanState({ status, now }: { status: XStatus; now: Date }) {
     return null;
   }
   const found = run.leads + run.replies;
+  // Not done when some searches got no answer and nobody was found: the line below says so.
+  if (found === 0 && run.partialReason === SEARCHES_UNANSWERED) {
+    return null;
+  }
   const next = status.nextScanAt ? ` Next check ${relativeUntil(status.nextScanAt)}.` : "";
   return (
     <Fleeting id={`x-done:${run.id}`}>
@@ -80,7 +84,11 @@ function statusLine(status: XStatus): string {
     const retry = status.nextScanAt ? ` Trying again ${relativeUntil(status.nextScanAt)}.` : " Trying again within the hour.";
     return `The last X search stopped: ${errorSentence(status.lastFailure)}${retry}`;
   }
-  const last = status.lastScanAt ? `Checked X ${relativeAge(status.lastScanAt)}.` : "X has not been checked yet.";
+  const last = !status.lastScanAt
+    ? "X has not been checked yet."
+    : status.lastRun?.partialReason === SEARCHES_UNANSWERED
+      ? `Checked X ${relativeAge(status.lastScanAt)}. ${SEARCHES_UNANSWERED}`
+      : `Checked X ${relativeAge(status.lastScanAt)}.`;
   const next = status.nextScanAt ? ` Next check ${relativeUntil(status.nextScanAt)}.` : "";
   return `${last}${next}${quietClause(status)}`;
 }
@@ -237,6 +245,9 @@ function emptySentence(
   const partial = status.lastRun?.partialReason ?? "";
   if (/budget|cap|balance|spent|wallet/iu.test(partial)) {
     return `${partial.replace(/\.?$/u, ".")} Your Reddit leads are unaffected.`;
+  }
+  if (partial === SEARCHES_UNANSWERED) {
+    return `${partial} lurk tries them again at the next check. Your Reddit leads are unaffected.`;
   }
   if (status.quiet.quiet && !status.lastFailure) {
     const sooner = canScanNow ? " Scan now still checks at once." : "";

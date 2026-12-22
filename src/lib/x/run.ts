@@ -1,5 +1,5 @@
 import { AnyAPIError, InsufficientBalanceError } from "@getanyapi/sdk";
-import { and, asc, eq, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { projects, xEvaluations, xLanes, xProjects, xRuns } from "@/db/schema";
 import { enqueueOnce, writeProgress } from "@/jobs/enqueue";
@@ -37,6 +37,9 @@ import {
   PENDING_EXPIRE_HOURS,
   PENDING_STAGES,
   REPLY_STALE_HOURS,
+  SEARCHES_UNANSWERED,
+  UNANSWERED_RETRY_MINUTES,
+  UNANSWERED_RUNS_PER_DAY,
 } from "./constants";
 import { buyBio, joinedText, ParentWalkError, storedParents, walkParents } from "./context";
 import { xEnabledFor } from "./enabled";
@@ -928,6 +931,8 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
   // Each post this run has screened, with why the lane that saw it first dropped it.
   const seen = new Map<string, ScreenReason | null>();
   let firstLookPages = FIRST_LOOK_PAGES;
+  // Searches X's sources gave no answer to. Their window is still to be read, so the run books itself again soon.
+  let lanesUnanswered = 0;
 
   const searchLane = async (lane: Lane): Promise<void> => {
     if (stopped) return;
@@ -965,6 +970,7 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
       const code = error instanceof AnyAPIError ? error.code : undefined;
       const message = error instanceof Error ? error.message : String(error);
       const refused = code === "malformed_query" || error instanceof XLaneRefusedError;
+      if (!refused) lanesUnanswered += 1;
       await db()
         .update(xLanes)
         .set({ lastError: message.slice(0, 500), ...(refused ? { state: "refused" } : {}) })
@@ -1237,6 +1243,9 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
     await finishXRun(run, counts, partial ?? "stopped by an error");
     throw failure;
   }
+  // Said over a failed lookup, because it means more: this run did not read X to
+  // the end, so it is neither a finished first look nor a sign that X is quiet.
+  if (lanesUnanswered > 0 && !stopped) partial = SEARCHES_UNANSWERED;
 
   await finishXRun(run, counts, partial);
   await db().update(xProjects).set({ lastScanAt: now }).where(eq(xProjects.projectId, projectId));
@@ -1253,7 +1262,20 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
   const laneAt = soonest?.at ? new Date(soonest.at).getTime() : cadenceAt;
   const cutShort = partial !== null && !/lookups failed/u.test(partial);
   const quietAt = !cutShort && (await xQuiet(projectId, now)).quiet ? now.getTime() + QUIET_RECHECK_DAYS * 24 * HOUR_MS : 0;
-  await enqueueOnce("x_scan", new Date(Math.max(cadenceAt, laneAt, quietAt)), projectId);
+  const planned = Math.max(cadenceAt, laneAt, quietAt);
+  // Only the searches still due run again: the others moved their own next time on.
+  const soon = partial === SEARCHES_UNANSWERED && (await runsSince(projectId, now.getTime() - 24 * HOUR_MS)) < UNANSWERED_RUNS_PER_DAY;
+  const retryAt = now.getTime() + UNANSWERED_RETRY_MINUTES * 60_000;
+  await enqueueOnce("x_scan", new Date(soon ? Math.min(planned, retryAt) : planned), projectId);
+}
+
+/** How many scans of this project started since then, this one included. */
+async function runsSince(projectId: string, since: number): Promise<number> {
+  const [row] = await db()
+    .select({ n: sql<number>`count(*)::int` })
+    .from(xRuns)
+    .where(and(eq(xRuns.projectId, projectId), gte(xRuns.startedAt, new Date(since))));
+  return row?.n ?? 0;
 }
 
 /** Scan now: every active lane of the project is due at once. */
