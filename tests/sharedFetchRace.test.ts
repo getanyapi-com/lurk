@@ -75,7 +75,9 @@ describeDb("a shared fetch still being stored", () => {
   it("lets a caller buy for itself when the wallet it was waiting on refuses", async () => {
     const { ctx, query, fetchShared, cleanup } = await fixture();
     let refuse!: () => void;
+    let reached!: () => void;
     const asked = new Promise<void>((resolve) => (refuse = resolve));
+    const buying = new Promise<void>((resolve) => (reached = resolve));
     const input = (run: () => Promise<{ data: unknown; costUsd: number }>) => ({
       ctx,
       kind: "serp" as const,
@@ -88,11 +90,13 @@ describeDb("a shared fetch still being stored", () => {
     try {
       const theirs = fetchShared(
         input(async () => {
+          reached();
           await asked;
           throw new WalletRefusedError("balance");
         }),
       );
       const refused = expect(theirs).rejects.toBeInstanceOf(WalletRefusedError);
+      await buying;
       const ours = fetchShared(input(async () => ({ data: ["real lead"], costUsd: 0.001 })));
       // Long enough for the second caller to have found the first one's purchase.
       await new Promise((resolve) => setTimeout(resolve, 50));
