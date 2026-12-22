@@ -288,6 +288,13 @@
       "when": 1797897655853,
       "tag": "0040_wallet_trouble",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797900445639,
+      "tag": "0041_rejudge_strict_reviews",
+      "breakpoints": true
     }
   ]
 }
