@@ -23,6 +23,7 @@ import { PRESETS } from "@/lib/settings/presets";
 import { settingsForUser } from "@/lib/settings/resolve";
 import type { ScanCadence } from "@/lib/settings/types";
 import { limitsForUser } from "@/lib/tier";
+import { runDailyCheck } from "./dailyCheck";
 import { runDigest } from "./digest";
 import { runInsights } from "./insights";
 import { enqueueOnce } from "./enqueue";
@@ -120,6 +121,14 @@ export const JOB_HANDLERS: Record<string, JobHandler> = {
     }
     await sendAlertInvites();
     await enqueueOnce("alert_invites", new Date(Date.now() + CADENCE_MS.hourly));
+  },
+  /** Books tomorrow's pass whether or not this one worked, so one failed mail does not end the check. */
+  daily_check: async () => {
+    try {
+      await runDailyCheck();
+    } finally {
+      await enqueueOnce("daily_check", new Date(Date.now() + DAY_MS));
+    }
   },
   retention: async () => {
     await deleteExpiredPosts();
