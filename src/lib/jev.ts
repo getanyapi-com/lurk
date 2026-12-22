@@ -227,6 +227,15 @@ function isTooLargeResponse(status: number, text: string): boolean {
   );
 }
 
+/** The model a decision is asked of first, which is the one that answers unless its route is down. */
+export function judgeModel(): string {
+  const { SURPLUS_API_KEY, SURPLUS_JEV_MODEL, AI_GATEWAY_API_KEY, JEV_GATEWAY_MODEL, JEV_MODEL } = config();
+  if (SURPLUS_API_KEY && SURPLUS_JEV_MODEL) {
+    return SURPLUS_JEV_MODEL;
+  }
+  return AI_GATEWAY_API_KEY ? JEV_GATEWAY_MODEL : JEV_MODEL;
+}
+
 export async function askJev(call: JevCall): Promise<Answers> {
   const entries = Object.entries(call.questions);
   if (entries.length > MAX_QUESTIONS_PER_CALL) {

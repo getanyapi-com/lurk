@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assessmentFrom, featuresFrom, fitFrom, readingFrom, triageFrom } from "@/lib/scan/derive";
+import { leadQuality } from "@/lib/scan/leadModel";
+import { LEAD_MODELS } from "@/lib/scan/leadModelWeights";
 import { judgeAnswers, triageAnswers } from "./jevAnswers";
 
 /**
@@ -34,6 +36,23 @@ describe("the fit a judgement is derived from", () => {
     expect(fit({ hardRequirement: "unknown" })).toBe(2);
     expect(fit({ hardRequirement: "none_stated" })).toBe(3);
     expect(fit({ hardRequirement: "met" })).toBe(4);
+  });
+});
+
+describe("the threshold a person crosses to become a lead", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  /** Average answers, for an audience a little better than average: under Jev's threshold, over d1.2's share of it. */
+  const { features, mean } = LEAD_MODELS.withoutBrief;
+  const near = { ...Object.fromEntries(features.map((name, index) => [name, mean[index]])), audience: 0.79 };
+
+  it("is lower for a judge that answers lower than the one the weights were fitted on", () => {
+    vi.stubEnv("JEV_MODEL", "~typesafe/jev-latest");
+    expect(leadQuality(near, false)).toBeLessThan(0.5);
+    vi.stubEnv("JEV_MODEL", "liquid/d1.2");
+    expect(leadQuality(near, false)).toBeGreaterThan(0.5);
+    // Nobody asking for anything stays out whoever judges.
+    expect(leadQuality({ ...near, audience: 0 }, false)).toBeLessThan(0.5);
   });
 });
 

@@ -1,4 +1,5 @@
-import { LEAD_MODELS } from "./leadModelWeights";
+import { judgeModel } from "@/lib/jev";
+import { LEAD_MODELS, THRESHOLD_SHARE } from "./leadModelWeights";
 
 /**
  * How likely a judged person is a lead the founder wants, from the judge's
@@ -37,6 +38,6 @@ function probability(model: LeadModel, features: Record<string, number>): number
 export function leadQuality(features: Record<string, number>, withBrief: boolean): number {
   const model = withBrief ? LEAD_MODELS.withBrief : LEAD_MODELS.withoutBrief;
   const p = probability(model, features);
-  const t = model.threshold;
+  const t = model.threshold * (THRESHOLD_SHARE[judgeModel()] ?? 1);
   return p < t ? (0.5 * p) / t : 0.5 + (0.5 * (p - t)) / (1 - t);
 }

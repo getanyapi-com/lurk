@@ -91,3 +91,17 @@ export const LEAD_MODELS: { withBrief: LeadModel; withoutBrief: LeadModel } = {
     threshold: 0.4807,
   },
 };
+
+/**
+ * Where a judge other than Jev turns a person into a lead, as a share of the
+ * threshold above. The weights were fitted on Jev's answers, and another judge
+ * can put posts in the right order while answering lower throughout.
+ *
+ * Liquid's d1.2 does. On 76 posts labelled in October 2026 it told leads from
+ * the rest at 0.90 AUC against Jev's 0.85, yet at Jev's threshold it dropped 13
+ * of the 26 leads where Jev dropped 5. At 0.7 of it d1.2 drops 5 too, and shows
+ * no more wrong ones. On 1,741 posts of 24 products, the disagreements graded
+ * blind by two graders (2026-12-21), it then finds 95% of the good leads Jev
+ * finds, in a list a tenth shorter.
+ */
+export const THRESHOLD_SHARE: Record<string, number> = { "liquid/d1.2": 0.7 };
