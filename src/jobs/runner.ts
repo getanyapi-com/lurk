@@ -61,7 +61,9 @@ export const ATTENDED_FOR_MS = 24 * 60 * 60 * 1000;
  * without a visit or API call. Connected-wallet projects (which pay their own
  * AnyAPI calls) and self-hosted instances run unattended alerts indefinitely;
  * abandoned free signups stop burning the house key after two weeks. A wallet
- * that refuses to pay counts as none, apart from its one try a day.
+ * that refuses to pay counts as none, apart from its one try a day. One job
+ * makes that try while its owner's others wait: claimed beside it, they would
+ * find the wallet refused by the time they pay, and run on the house's.
  */
 export const ALERT_ATTENDED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -70,7 +72,7 @@ export const ALERT_ATTENDED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
  * the 24h window, or when it has an alert channel and is either self-hosted,
  * wallet-funded, or visited within ALERT_ATTENDED_FOR_MS.
  */
-function attendedOrUnheld(now: Date) {
+function attendedOrUnheld(now: Date, leaseCutoff: Date) {
   const since = new Date(now.getTime() - ATTENDED_FOR_MS).toISOString();
   const alertSince = new Date(now.getTime() - ALERT_ATTENDED_FOR_MS).toISOString();
   const selfHosted = config().SELF_HOSTED;
@@ -90,7 +92,15 @@ function attendedOrUnheld(now: Date) {
             exists (select 1 from alerts a where a.project_id = p.id)
             and (
               ${selfHosted}
-              or exists (select 1 from wallet_connections where wallet_connections.user_id = u.id and ${walletInUse(now)})
+              or exists (
+                select 1 from wallet_connections
+                where wallet_connections.user_id = u.id and ${walletInUse(now)}
+                  and (wallet_connections.trouble_at is null or not exists (
+                    select 1 from jobs trying join projects theirs on theirs.id = trying.project_id
+                    where theirs.user_id = u.id and trying.finished_at is null
+                      and trying.started_at >= ${leaseCutoff.toISOString()}::timestamptz
+                  ))
+              )
               or u.last_seen_at >= ${alertSince}::timestamptz
               or exists (
                 select 1 from api_keys k
@@ -127,7 +137,7 @@ export async function claimNextJob(
         lte(jobs.runAt, now),
         or(isNull(jobs.startedAt), lt(jobs.startedAt, leaseCutoff)),
         noSiblingRunning(leaseCutoff),
-        attendedOrUnheld(now),
+        attendedOrUnheld(now, leaseCutoff),
         only === "watched" ? inArray(jobs.kind, WATCHED_KINDS) : undefined,
         only === "routine" ? notInArray(jobs.kind, WATCHED_KINDS) : undefined,
       ),
