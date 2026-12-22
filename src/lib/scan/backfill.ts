@@ -9,7 +9,9 @@ import { retrieved, type PlanRow } from "./coverage";
 import { loadEvaluations, writeEvaluations } from "./evaluations";
 import { writeLeads, type LeadRow } from "./leads";
 import { requireScanProject, type ScanProject } from "./project";
+import { nothingAnswered } from "./retrieve";
 import { SMALL_SWEEP, smallSweep, spread } from "@/lib/sweepScale";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import {
   evaluationsFor,
   postItem,
@@ -175,6 +177,8 @@ type Walk = {
   /** Posts this walk has already been handed, to notice a listing that stops moving. */
   walked: Set<string>;
   stale: number;
+  /** Why a page failed, when that is what ended the walk. */
+  error?: unknown;
 };
 
 /** How a walk ended: at the end of its listing, at its page cap or the sweep's post budget, or on a failed page. */
@@ -205,7 +209,9 @@ async function walk(
         sort,
         ...(cursor ? { cursor } : {}),
       });
-    } catch {
+    } catch (error) {
+      rethrowRefusal(error);
+      state.error = error;
       return "cutShort";
     }
     const fresh: StoredPost[] = [];
@@ -489,7 +495,23 @@ export async function runBackfill(projectId: string, jobId?: string): Promise<Ba
     await report();
     return end;
   };
-  const ends = await Promise.all(plan.map((item) => run(item, firstPassPages)));
+  // Every walk ends before a refused wallet ends the sweep, and so does the
+  // judging under way: the sweep runs again at once, and would pay twice for
+  // posts this one is still scoring.
+  const every = async (walking: Promise<WalkEnd>[]): Promise<WalkEnd[]> => {
+    const settled = await Promise.allSettled(walking);
+    const failed = settled.find((one) => one.status === "rejected");
+    if (failed) {
+      await judge.settle();
+      throw failed.reason;
+    }
+    return settled.map((one) => (one as PromiseFulfilledResult<WalkEnd>).value);
+  };
+  const ends = await every(plan.map((item) => run(item, firstPassPages)));
+  // Nothing answered: that is a sweep that failed, not a year in which nobody asked.
+  if (found.size === 0 && plan.length > 0 && ends.every((end) => end === "cutShort")) {
+    throw nothingAnswered(plan[0].error);
+  }
   await judge.settle();
   /** Buyer leads among the posts this walk has been handed, as the sweep stands now. */
   const buyersOf = (item: Walk): number => {
@@ -503,10 +525,11 @@ export async function runBackfill(projectId: string, jobId?: string): Promise<Ba
   walks = plan.length - deeper.length;
   pass = "rest";
   await report(true);
-  await Promise.all(
+  await every(
     deeper.map(async (item) => {
-      await run(item, depthPages - firstPassPages);
+      const end = await run(item, depthPages - firstPassPages);
       walks += 1;
+      return end;
     }),
   );
   pass = "scoring";

@@ -38,6 +38,9 @@ export function isFailedQuery(message: string): boolean {
   return message.startsWith("Failed query:");
 }
 
+/** How a scan ends when no search got an answer. What stopped them is stored after it, for us. */
+export const NOTHING_ANSWERED = "Reddit search did not answer. lurk tries again at the next scan.";
+
 /**
  * The first sentence of a stored failure, which is written for whoever debugs
  * it, for the status line that follows "Last scan stopped:". A failed statement
@@ -47,6 +50,9 @@ export function isFailedQuery(message: string): boolean {
 export function errorSentence(error: string): string {
   if (isFailedQuery(error)) {
     return "the database could not finish it. It is safe to try again.";
+  }
+  if (error.startsWith(NOTHING_ANSWERED)) {
+    return NOTHING_ANSWERED;
   }
   const line = error.split("\n")[0].trim();
   return line.endsWith(".") ? line : `${line}.`;

@@ -5,6 +5,7 @@ import type { FetchContext } from "@/lib/reddit/fetch";
 import { fetchPostComments } from "@/lib/reddit/skus";
 import { commentsOfPosts, type StoredComment, type StoredPost } from "@/lib/reddit/store";
 import { inFlight } from "@/lib/inFlight";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import {
   alreadyJudged,
   contentHash,
@@ -40,7 +41,8 @@ async function readThreads(ctx: FetchContext, posts: StoredPost[]): Promise<Thre
         .set({ commentsReadCount: post.numComments ?? 0 })
         .where(eq(redditPosts.id, post.id));
       return { post, comments: result.value };
-    } catch {
+    } catch (error) {
+      rethrowRefusal(error);
       return null;
     }
   });

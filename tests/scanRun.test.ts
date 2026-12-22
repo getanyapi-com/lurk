@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
+import { NOTHING_ANSWERED } from "@/lib/format";
 import type { StoredPost } from "@/lib/reddit/store";
+import { HouseDataCapReachedError } from "@/lib/usage";
+import { WalletRefusedError } from "@/lib/walletTrouble";
 import { judgeAnswers, readingAnswers, triageAnswers, type JevSpec } from "./jevAnswers";
 import { describeDb, makeProject, makeUser } from "./fixtures/db";
 
@@ -414,6 +417,45 @@ describeDb("runScan against a database", () => {
     const rows = await db().select().from(schema.leads).where(eq(schema.leads.projectId, row.id));
     expect(rows).toHaveLength(1);
     expect(rows[0].postId).toBe(only.id);
+  });
+
+  it("fails when no search answers at all, and reports a gap when only one does not", async () => {
+    const row = await project();
+    fetchSearch.mockRejectedValue(new Error("all providers failed"));
+    await expect(runScan(row.id, randomUUID())).rejects.toThrow(NOTHING_ANSWERED);
+    // A spent budget is no outage, and says when scans resume.
+    fetchSearch.mockRejectedValue(new HouseDataCapReachedError(5));
+    await expect(runScan(row.id, randomUUID())).rejects.toBeInstanceOf(HouseDataCapReachedError);
+
+    await db().insert(schema.projectKeywords).values({ projectId: row.id, keyword: "survey tool" });
+    fetchSearch.mockImplementation(async (_ctx: unknown, query: string) => {
+      if (query === "survey tool") {
+        return { value: { posts: [], nextCursor: null }, reused: true, costUsd: 0 };
+      }
+      throw new Error("all providers failed");
+    });
+    model();
+    expect((await runScan(row.id, randomUUID())).gaps).toHaveLength(1);
+  });
+
+  it("keeps a scan that was asked for while it ran, and books the next one only when none waits", async () => {
+    const row = await project();
+    fetchSearch.mockResolvedValue({ value: { posts: [], nextCursor: null }, reused: true, costUsd: 0 });
+    const waiting = () => db().select().from(schema.jobs).where(eq(schema.jobs.projectId, row.id));
+    const askedAt = new Date(Date.now() - 1000);
+    await db().insert(schema.jobs).values({ kind: "scan", projectId: row.id, runAt: askedAt });
+    await runScan(row.id, randomUUID());
+    expect((await waiting()).map((job) => job.runAt)).toEqual([askedAt]);
+
+    await db().delete(schema.jobs).where(eq(schema.jobs.projectId, row.id));
+    await runScan(row.id, randomUUID());
+    expect((await waiting())[0].runAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it("stops at once on a wallet that refuses to pay, instead of calling it a gap", async () => {
+    const row = await project();
+    fetchSearch.mockRejectedValue(new WalletRefusedError("balance"));
+    await expect(runScan(row.id, randomUUID())).rejects.toBeInstanceOf(WalletRefusedError);
   });
 
   it("counts and writes one lead per qualified post and per qualified commenter", async () => {

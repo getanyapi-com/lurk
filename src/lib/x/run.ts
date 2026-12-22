@@ -18,6 +18,7 @@ import { capped, limitsForUser } from "@/lib/tier";
 import { xLimitsFor, type XLimits } from "@/lib/tiers";
 import { HOUR_MS, utcDayStart } from "@/lib/time";
 import { HouseDataCapReachedError } from "@/lib/usage";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import { xCallsSince, xJudgementsSince } from "./budget";
 import {
   FEED_WINDOW_DAYS,
@@ -956,6 +957,7 @@ export async function runXScan(projectId: string, jobId: string | null): Promise
       }
     };
     const laneFailed = async (error: unknown) => {
+      rethrowRefusal(error);
       if (isStopError(error)) {
         stop(error);
         return;

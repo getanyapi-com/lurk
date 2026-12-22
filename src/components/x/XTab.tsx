@@ -16,6 +16,7 @@ import { XLeadDetail, type XSelection } from "@/components/x/XLeadDetail";
 import { config } from "@/lib/config";
 import { atBounds, atKey, grainOf, type FeedParams } from "@/lib/feed";
 import { errorSentence, relativeAge, relativeUntil } from "@/lib/format";
+import { WalletNotice } from "@/components/wallet/WalletNotice";
 import { limitsForUser } from "@/lib/tier";
 import { DAY_MS } from "@/lib/time";
 import { QUIET_RECHECK_DAYS } from "@/lib/x/constants";
@@ -293,6 +294,7 @@ export async function XTab({ userId, project, params }: { userId: string; projec
       className="flex flex-col gap-1 lg:h-[calc(100dvh_-_var(--header-height)_-_var(--page-gutter)_*_2)]"
     >
       <StartOnOpen start={openXAction.bind(null, project.id)} />
+      <WalletNotice userId={userId} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h2 className="text-h3 flex items-baseline gap-2" style={{ fontWeight: 500 }}>
           {project.name}

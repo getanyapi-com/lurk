@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { Feed } from "@/components/leads/Feed";
 import { ListSkeleton, PillsSkeleton, Skeleton } from "@/components/Skeleton";
 import { PaidButton } from "@/components/PaidButton";
+import { WalletNotice } from "@/components/wallet/WalletNotice";
 import { scanNowAction } from "@/app/app/jobs";
 import { requireLocalUser } from "@/lib/auth";
 import type { FeedParams } from "@/lib/feed";
@@ -52,6 +53,7 @@ export default async function LeadsPage({ searchParams }: LeadsPageProps) {
     // and each scrolls inside itself. A page that grew with the thread meant
     // scrolling the window to reach the list's tenth row.
     <div className="flex flex-col gap-1 lg:h-[calc(100dvh_-_var(--header-height)_-_var(--page-gutter)_*_2)]">
+      <WalletNotice userId={user.id} />
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h2 className="text-h3" style={{ fontWeight: 500 }}>
           {project.name}

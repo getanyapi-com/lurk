@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { redditAuthors, subreddits } from "@/db/schema";
-import { clientForUser } from "@/lib/anyapi";
+import { withClientForUser } from "@/lib/anyapi";
 import { generateStructured } from "@/lib/llm";
 import { PROMO_POLICY_SYSTEM } from "@/lib/prompts";
 import { redditThread } from "@/lib/seo/links";
@@ -269,8 +269,9 @@ export async function promoPolicyFor(
   if (known[0]?.promoPolicy) {
     return known[0].promoPolicy;
   }
-  const funded = await clientForUser(userId);
-  const result = await fetchSubredditDetails({ projectId, funded, maxAgeMs: SUBREDDIT_MAX_AGE_MS }, name);
+  const result = await withClientForUser(userId, (funded) =>
+    fetchSubredditDetails({ projectId, funded, maxAgeMs: SUBREDDIT_MAX_AGE_MS }, name),
+  );
   if (!result.value) {
     return null;
   }

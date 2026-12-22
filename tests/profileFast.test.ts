@@ -11,8 +11,8 @@ import { describeDb, makeProject, makeUser } from "./fixtures/db";
 const generateStructured = vi.fn();
 
 vi.mock("@/lib/llm", () => ({ generateStructured }));
-vi.mock("@/lib/anyapi", () => ({
-  clientForUser: async () => ({
+vi.mock("@/lib/anyapi", () => {
+  const clientForUser = async () => ({
     client: {
       web: {
         scrape: async () => ({
@@ -31,9 +31,14 @@ vi.mock("@/lib/anyapi", () => ({
     },
     funding: "house" as const,
     call: async <T>(fn: () => Promise<T>) => ({ result: await fn(), requestId: null }),
-  }),
-  tierNameFor: async () => "free" as const,
-}));
+  });
+  return {
+    clientForUser,
+    withClientForUser: async (_userId: string, read: (funded: Awaited<ReturnType<typeof clientForUser>>) => unknown) =>
+      read(await clientForUser()),
+    tierNameFor: async () => "free" as const,
+  };
+});
 
 const brief = {
   kind: "conditional form builder",

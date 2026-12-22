@@ -10,6 +10,7 @@ import { inFlight } from "@/lib/inFlight";
 import { requireScanProject } from "@/lib/scan/project";
 import { cadenceFor } from "@/lib/settings/cadence";
 import { capped, tierForUser } from "@/lib/tier";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import { RETENTION_DAYS } from "@/lib/tiers";
 import { classifyMentions, type MentionCandidate, type Verdict } from "./classify";
 
@@ -115,7 +116,8 @@ async function scanOne(
     try {
       const result = await fetchPost(ctx, post.url, RETENTION_MS);
       return { post: result.value[0] ?? post, costUsd: result.costUsd };
-    } catch {
+    } catch (error) {
+      rethrowRefusal(error);
       return { post, costUsd: 0 };
     }
   });

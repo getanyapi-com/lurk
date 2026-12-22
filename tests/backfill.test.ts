@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
+import { NOTHING_ANSWERED } from "@/lib/format";
 import type { StoredPost } from "@/lib/reddit/store";
+import { WalletRefusedError } from "@/lib/walletTrouble";
 import { judgeAnswers, triageAnswers } from "./jevAnswers";
 import { describeDb, makeProject, makeUser } from "./fixtures/db";
 
@@ -306,6 +308,15 @@ describeDb("runBackfill against a database", () => {
     expect(kept.filter((item) => item.source === "sweep")).toMatchObject([
       { keyword: "app for conditional forms", state: "active", freshLeads: 2, freshCandidates: 2 },
     ]);
+  });
+
+  it("fails when no search answers at all, so it runs again rather than calling the year empty", async () => {
+    const row = await project();
+    fetchSearch.mockRejectedValue(new Error("all providers failed"));
+    await expect(runBackfill(row.id)).rejects.toThrow(NOTHING_ANSWERED);
+
+    fetchSearch.mockRejectedValue(new WalletRefusedError("limit"));
+    await expect(runBackfill(row.id)).rejects.toBeInstanceOf(WalletRefusedError);
   });
 
   it("prepares the client and held verdicts beside search generation, before starting any walk", async () => {

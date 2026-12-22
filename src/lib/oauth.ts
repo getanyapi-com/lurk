@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { config } from "./config";
+import { TokenRequestError } from "./walletTrouble";
 
 export type TokenResponse = {
   access_token: string;
@@ -54,7 +55,7 @@ async function postToken(form: URLSearchParams): Promise<TokenResponse> {
     body: form,
   });
   if (!response.ok) {
-    throw new Error(`AnyAPI token request failed with status ${response.status}`);
+    throw new TokenRequestError(response.status);
   }
   return (await response.json()) as TokenResponse;
 }

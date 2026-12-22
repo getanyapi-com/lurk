@@ -74,7 +74,7 @@ export default async function XSettingsPage({ searchParams }: XSettingsPageProps
         , and keeps checking while you open it at least once a week, or while its asks go to an alert channel.
       </p>
 
-      <WalletPanel connectedAt={connection?.connectedAt ?? null} selfHosted={selfHosted} scope="x" xWalletCost={walletCost} />
+      <WalletPanel connection={connection} selfHosted={selfHosted} scope="x" xWalletCost={walletCost} />
 
       <section className="flex flex-col gap-3 rounded-card border bg-surface p-5">
         <h2 className="text-h3" style={{ fontWeight: 500 }}>

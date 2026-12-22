@@ -1,6 +1,6 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { jobs } from "@/db/schema";
+import { jobs, projects, xLanes, xProjects } from "@/db/schema";
 
 export type JobRow = typeof jobs.$inferSelect;
 
@@ -50,6 +50,23 @@ export async function enqueueOnce(
     .limit(1);
   if (waiting.length === 0) {
     await db().insert(jobs).values({ kind, projectId, runAt });
+  }
+}
+
+/** Makes every scan of a user's projects due now, Reddit's and X's: their wallet has just started to pay. */
+export async function scanProjectsNow(userId: string): Promise<void> {
+  // One still being set up books its first scan itself, once it has something to search for.
+  const rows = await db()
+    .select({ id: projects.id, x: xProjects.projectId })
+    .from(projects)
+    .leftJoin(xProjects, eq(xProjects.projectId, projects.id))
+    .where(and(eq(projects.userId, userId), isNotNull(projects.discoveredAt)));
+  for (const row of rows) {
+    await enqueueJob("scan", row.id);
+    if (row.x) {
+      await db().update(xLanes).set({ nextDueAt: new Date() }).where(and(eq(xLanes.projectId, row.id), eq(xLanes.state, "active")));
+      await enqueueJob("x_scan", row.id);
+    }
   }
 }
 

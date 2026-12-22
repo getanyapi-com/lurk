@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
+import { WalletRefusedError } from "@/lib/walletTrouble";
 import { describeDb, makeProject, makeUser } from "./fixtures/db";
 
 /**
@@ -67,6 +68,38 @@ describeDb("a shared fetch still being stored", () => {
       expect(calls).toBe(1);
     } finally {
       open();
+      await cleanup();
+    }
+  });
+
+  it("lets a caller buy for itself when the wallet it was waiting on refuses", async () => {
+    const { ctx, query, fetchShared, cleanup } = await fixture();
+    let refuse!: () => void;
+    const asked = new Promise<void>((resolve) => (refuse = resolve));
+    const input = (run: () => Promise<{ data: unknown; costUsd: number }>) => ({
+      ctx,
+      kind: "serp" as const,
+      sku: "google.search",
+      normalizedQuery: query,
+      run,
+      store: async (data: unknown) => data as string[],
+      load: async () => [],
+    });
+    try {
+      const theirs = fetchShared(
+        input(async () => {
+          await asked;
+          throw new WalletRefusedError("balance");
+        }),
+      );
+      const refused = expect(theirs).rejects.toBeInstanceOf(WalletRefusedError);
+      const ours = fetchShared(input(async () => ({ data: ["real lead"], costUsd: 0.001 })));
+      // Long enough for the second caller to have found the first one's purchase.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      refuse();
+      await refused;
+      expect(await ours).toMatchObject({ value: ["real lead"], reused: false });
+    } finally {
       await cleanup();
     }
   });
