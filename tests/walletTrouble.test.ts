@@ -217,4 +217,34 @@ describeDb("a connected wallet that refuses to pay", () => {
     }
     // The job registry loads the whole app, which takes seconds on a busy machine.
   }, 30_000);
+
+  it("is tried again by one job, while its owner's others wait for the answer", async () => {
+    const { claimNextJob } = await import("@/jobs/runner");
+    vi.stubEnv("SELF_HOSTED", "false");
+    const user = await owner();
+    const then = new Date("1980-01-02T00:00:00Z");
+    const dayBefore = new Date("1980-01-01T00:00:00Z");
+    const mark = (trouble: WalletTrouble | null) =>
+      db()
+        .update(schema.walletConnections)
+        .set({ trouble, troubleAt: trouble && dayBefore })
+        .where(eq(schema.walletConnections.userId, user.id));
+    await mark("balance");
+    for (const name of ["One", "Two"]) {
+      const project = await makeProject(user.id, { name });
+      await db()
+        .insert(schema.alerts)
+        .values({ projectId: project.id, channel: "email", target: "a@example.com", cadence: "daily" });
+      await db().insert(schema.jobs).values({ kind: "scan", projectId: project.id, runAt: dayBefore });
+    }
+    try {
+      expect(await claimNextJob(then)).not.toBeNull();
+      expect(await claimNextJob(then)).toBeNull();
+      // It paid, so nothing is wrong with it any more and the other runs on it too.
+      await mark(null);
+      expect(await claimNextJob(then)).not.toBeNull();
+    } finally {
+      await db().delete(schema.users).where(eq(schema.users.id, user.id));
+    }
+  }, 30_000);
 });
