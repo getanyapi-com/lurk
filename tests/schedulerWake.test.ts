@@ -94,8 +94,8 @@ describe("what boot queues", () => {
   });
 
   it.each([
-    [true, ["retention", "digest", "alert_invites"]],
-    [false, ["retention", "digest"]],
+    [true, ["retention", "digest", "daily_check", "alert_invites"]],
+    [false, ["retention", "digest", "daily_check"]],
   ])("with invites able to go out %s, books %j", async (on, kinds) => {
     invitesOn.mockReturnValue(on);
     const { startScheduler } = await import("@/jobs/scheduler");
