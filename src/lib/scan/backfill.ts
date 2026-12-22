@@ -9,7 +9,9 @@ import { retrieved, type PlanRow } from "./coverage";
 import { loadEvaluations, writeEvaluations } from "./evaluations";
 import { writeLeads, type LeadRow } from "./leads";
 import { requireScanProject, type ScanProject } from "./project";
+import { nothingAnswered } from "./retrieve";
 import { SMALL_SWEEP, smallSweep, spread } from "@/lib/sweepScale";
+import { rethrowRefusal } from "@/lib/walletTrouble";
 import {
   evaluationsFor,
   postItem,
@@ -175,6 +177,8 @@ type Walk = {
   /** Posts this walk has already been handed, to notice a listing that stops moving. */
   walked: Set<string>;
   stale: number;
+  /** Why a page failed, when that is what ended the walk. */
+  error?: unknown;
 };
 
 /** How a walk ended: at the end of its listing, at its page cap or the sweep's post budget, or on a failed page. */
@@ -205,7 +209,9 @@ async function walk(
         sort,
         ...(cursor ? { cursor } : {}),
       });
-    } catch {
+    } catch (error) {
+      rethrowRefusal(error);
+      state.error = error;
       return "cutShort";
     }
     const fresh: StoredPost[] = [];
@@ -490,6 +496,10 @@ export async function runBackfill(projectId: string, jobId?: string): Promise<Ba
     return end;
   };
   const ends = await Promise.all(plan.map((item) => run(item, firstPassPages)));
+  // Nothing answered: that is a sweep that failed, not a year in which nobody asked.
+  if (found.size === 0 && plan.length > 0 && ends.every((end) => end === "cutShort")) {
+    throw nothingAnswered(plan[0].error);
+  }
   await judge.settle();
   /** Buyer leads among the posts this walk has been handed, as the sweep stands now. */
   const buyersOf = (item: Walk): number => {

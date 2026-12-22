@@ -1,10 +1,12 @@
+import { NOTHING_ANSWERED } from "@/lib/format";
 import type { FetchContext } from "@/lib/reddit/fetch";
 import { fetchPost, fetchSearch, fetchSubredditPosts } from "@/lib/reddit/skus";
 import type { StoredPost } from "@/lib/reddit/store";
 import { googleSearch } from "@/lib/seo/fetch";
 import { redditThread, type RedditThread } from "@/lib/seo/links";
 import type { TierLimits } from "@/lib/tiers";
-import { serpCallsToday } from "@/lib/usage";
+import { rethrowRefusal } from "@/lib/walletTrouble";
+import { HouseDataCapReachedError, serpCallsToday } from "@/lib/usage";
 import { inFlight } from "@/lib/inFlight";
 import { retrievalBudgets } from "./constants";
 import {
@@ -58,7 +60,22 @@ type Loop = {
   found: Map<string, Candidate>;
   gaps: string[];
   covered: { row: PlanRow; at: Date }[];
+  /** Searches and listings that got no answer at all, and why the last one did not. */
+  unanswered: { count: number; last: unknown };
 };
+
+/** The end of a scan or a sweep no search answered. A spent daily budget already says so in its own words. */
+export function nothingAnswered(last: unknown): Error {
+  return last instanceof HouseDataCapReachedError ? last : new Error(NOTHING_ANSWERED, { cause: last });
+}
+
+/** One walk that got nothing: its gap in words, and the count that tells a quiet scan from a failed one. */
+function missed(loop: Loop, error: unknown, gap: string): void {
+  rethrowRefusal(error);
+  loop.gaps.push(gap);
+  loop.unanswered.count += 1;
+  loop.unanswered.last = error;
+}
 
 function keep(loop: Loop, posts: StoredPost[], source: CandidateSource): void {
   for (const post of posts) {
@@ -92,8 +109,8 @@ async function runSearch(loop: Loop, row: PlanRow, wide: boolean): Promise<void>
     const result = await fetchSearch(loop.ctx, row.key, { timeframe });
     keep(loop, result.value.posts, { kind: "search", key: row.key, rows: [row] });
     loop.covered.push({ row, at: loop.now });
-  } catch {
-    loop.gaps.push(`The search for "${row.key}" failed, so its ${timeframe} is not covered.`);
+  } catch (error) {
+    missed(loop, error, `The search for "${row.key}" failed, so its ${timeframe} is not covered.`);
   }
 }
 
@@ -104,8 +121,8 @@ async function runScoped(loop: Loop, community: PlanRow, query: PlanRow): Promis
   try {
     const result = await fetchSearch(loop.ctx, text, { timeframe });
     keep(loop, result.value.posts, { kind: "scoped", key: text, rows: [community, query] });
-  } catch {
-    loop.gaps.push(`The search of r/${community.key} for "${query.key}" failed.`);
+  } catch (error) {
+    missed(loop, error, `The search of r/${community.key} for "${query.key}" failed.`);
   }
 }
 
@@ -123,8 +140,14 @@ async function runListing(loop: Loop, row: PlanRow): Promise<void> {
     try {
       const result = await fetchSubredditPosts(loop.ctx, row.key, cursor ? { cursor } : {});
       value = result.value;
-    } catch {
-      loop.gaps.push(`Reading r/${row.key} failed on page ${page + 1}.`);
+    } catch (error) {
+      const gap = `Reading r/${row.key} failed on page ${page + 1}.`;
+      if (page === 0) {
+        missed(loop, error, gap);
+      } else {
+        rethrowRefusal(error);
+        loop.gaps.push(gap);
+      }
       return;
     }
     keep(loop, value.posts, { kind: "listing", key: row.key, rows: [row] });
@@ -165,7 +188,8 @@ async function runSerp(loop: Loop, row: PlanRow, budget: number): Promise<number
     threads = result.value
       .map((row) => redditThread(row.url))
       .filter((thread): thread is RedditThread => thread !== null);
-  } catch {
+  } catch (error) {
+    rethrowRefusal(error);
     loop.gaps.push(`The Google search for "${row.key}" failed.`);
     return 0;
   }
@@ -189,7 +213,8 @@ async function runSerp(loop: Loop, row: PlanRow, budget: number): Promise<number
       if (post) {
         keep(loop, [post], source);
       }
-    } catch {
+    } catch (error) {
+      rethrowRefusal(error);
       loop.gaps.push(`Opening ${thread.canonicalUrl} failed.`);
     }
   });
@@ -240,6 +265,7 @@ export async function retrieve(input: RetrieveInput): Promise<Retrieval> {
     found: new Map(),
     gaps: [],
     covered: [],
+    unanswered: { count: 0, last: null },
   };
   const explorer = explorationPick(project.queries, project.communities);
   const queries = searchSlots(project, budgets.searches, explorer);
@@ -259,6 +285,10 @@ export async function retrieve(input: RetrieveInput): Promise<Retrieval> {
     ...listingSlots(project, budgets.listings, explorer).map((row) => () => runListing(loop, row)),
   ];
   await inFlight(walks, (walk) => walk());
+  // Nothing answered: that is a scan that failed, not one that found nothing.
+  if (walks.length > 0 && loop.unanswered.count === walks.length) {
+    throw nothingAnswered(loop.unanswered.last);
+  }
 
   let hydrated = 0;
   const allowance = Math.max(budgets.serpPerDay - (await serpCallsToday(project.id)), 0);

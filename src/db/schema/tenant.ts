@@ -12,6 +12,7 @@ import {
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
+import type { WalletTrouble } from "@/lib/walletTrouble";
 import { redditComments, redditPosts, searchRuns } from "./shared";
 
 const id = () =>
@@ -50,6 +51,12 @@ export const walletConnections = pgTable("wallet_connections", {
   accessToken: text("access_token"),
   accessTokenExpiresAt: timestamp("access_token_expires_at", { withTimezone: true }),
   scope: text("scope"),
+  /**
+   * Why the wallet last refused to pay (WalletTrouble), and when. Null while it
+   * pays. Until it pays again its owner is on the free plan: see walletInUse.
+   */
+  trouble: text("trouble").$type<WalletTrouble>(),
+  troubleAt: timestamp("trouble_at", { withTimezone: true }),
   connectedAt: timestamp("connected_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

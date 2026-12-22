@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 export type PlanScope = "general" | "reddit" | "x";
 
 type WalletPanelProps = {
-  connectedAt: Date | null;
+  /** The connected wallet. One that refuses to pay leaves its owner on the free plan meanwhile. */
+  connection: { connectedAt: Date; trouble: string | null } | null;
   selfHosted: boolean;
   scope?: PlanScope;
   /** On the X tab, what X data would cost this project from a wallet, e.g. "about $0.02 a day for Clipy". */
@@ -102,8 +103,9 @@ function TierColumn({
  * The two plans side by side, which one this person is on, and how to switch.
  * Each settings tab draws it with its own limits; only General disconnects.
  */
-export function WalletPanel({ connectedAt, selfHosted, scope = "general", xWalletCost }: WalletPanelProps) {
-  const connected = connectedAt !== null;
+export function WalletPanel({ connection, selfHosted, scope = "general", xWalletCost }: WalletPanelProps) {
+  const connected = connection !== null;
+  const onWallet = connected && connection.trouble === null;
   return (
     <section className="flex flex-col gap-5 rounded-card border bg-surface p-6">
       <div className="flex items-center gap-4">
@@ -117,9 +119,11 @@ export function WalletPanel({ connectedAt, selfHosted, scope = "general", xWalle
           <p className="text-body text-fg-muted">
             {selfHosted
               ? "This instance is self-hosted, so every limit below is off."
-              : connected
-                ? `AnyAPI wallet connected on ${connectedAt.toISOString().slice(0, 10)}. Scans bill your wallet per request, up to the spend cap you set when you authorized lurk.`
-                : "Free runs on a shared wallet with daily scans. Connect your own AnyAPI wallet and every scan is billed per request to your account, with the limits below lifted."}
+              : onWallet
+                ? `AnyAPI wallet connected on ${connection.connectedAt.toISOString().slice(0, 10)}. Scans bill your wallet per request, up to the spend cap you set when you authorized lurk.`
+                : connected
+                  ? "Your AnyAPI wallet is connected but does not pay right now, so you are on the free plan until it does."
+                  : "Free runs on a shared wallet with daily scans. Connect your own AnyAPI wallet and every scan is billed per request to your account, with the limits below lifted."}
           </p>
           <AnyapiLink mark={false} className="self-start text-small text-fg-muted hover:text-fg">
             Open your AnyAPI dashboard
@@ -128,11 +132,11 @@ export function WalletPanel({ connectedAt, selfHosted, scope = "general", xWalle
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
-        <TierColumn title="Free" price="$0, shared wallet" current={!connected} rows={rowsFor("free", scope)} />
+        <TierColumn title="Free" price="$0, shared wallet" current={!onWallet} rows={rowsFor("free", scope)} />
         <TierColumn
           title="Connected wallet"
           price="Pay per request from your AnyAPI wallet"
-          current={connected}
+          current={onWallet}
           rows={rowsFor("connected", scope, xWalletCost)}
         />
       </div>

@@ -1,7 +1,9 @@
 import { and, asc, eq, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { jobs } from "@/db/schema";
+import { walletInUse } from "@/lib/anyapi";
 import { config } from "@/lib/config";
+import { WalletRefusedError } from "@/lib/walletTrouble";
 import { enqueueOnce } from "./enqueue";
 import { HEARTBEAT_MS, LEASE_MS } from "./lease";
 import { handlerFor, nextRunAt, type Job } from "./registry";
@@ -58,7 +60,8 @@ export const ATTENDED_FOR_MS = 24 * 60 * 60 * 1000;
  * How long a free-tier project with an alert channel keeps running routine jobs
  * without a visit or API call. Connected-wallet projects (which pay their own
  * AnyAPI calls) and self-hosted instances run unattended alerts indefinitely;
- * abandoned free signups stop burning the house key after two weeks.
+ * abandoned free signups stop burning the house key after two weeks. A wallet
+ * that refuses to pay counts as none, apart from its one try a day.
  */
 export const ALERT_ATTENDED_FOR_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -87,7 +90,7 @@ function attendedOrUnheld(now: Date) {
             exists (select 1 from alerts a where a.project_id = p.id)
             and (
               ${selfHosted}
-              or exists (select 1 from wallet_connections w where w.user_id = u.id)
+              or exists (select 1 from wallet_connections where wallet_connections.user_id = u.id and ${walletInUse(now)})
               or u.last_seen_at >= ${alertSince}::timestamptz
               or exists (
                 select 1 from api_keys k
@@ -290,10 +293,10 @@ async function finish(job: Job, lease: Lease, error: string | null): Promise<boo
  * stays on the row for whoever reads it, and the claim clears it. If this
  * write fails too, the lease simply runs out and the job is claimed again.
  */
-async function release(job: Job, lease: Lease, error: string): Promise<void> {
+async function release(job: Job, lease: Lease, error: string, waitMs = TRANSIENT_RETRY_MS): Promise<void> {
   await db()
     .update(jobs)
-    .set({ startedAt: null, runAt: new Date(Date.now() + TRANSIENT_RETRY_MS), error })
+    .set({ startedAt: null, runAt: new Date(Date.now() + waitMs), error })
     .where(heldBy(job, lease))
     .catch(() => undefined);
 }
@@ -330,6 +333,13 @@ export async function runClaimedJob(job: Job): Promise<void> {
     // good and show the person a query; it runs again once there is room.
     if (isTransient(error)) {
       await release(job, lease, reasonFor(error));
+      return;
+    }
+    // The refusal is on record, so the owner is on the free plan from here: the
+    // same job is due again at once, and the queue decides whether that plan
+    // runs it now or holds it until somebody visits.
+    if (error instanceof WalletRefusedError) {
+      await release(job, lease, reasonFor(error), 0);
       return;
     }
     if (await finish(job, lease, reasonFor(error))) {

@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AnyAPI } from "@getanyapi/sdk";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { walletConnections } from "@/db/schema";
 import { config } from "./config";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { refreshTokens } from "./oauth";
 import type { TierName } from "./tiers";
+import { troubleSentence, WalletRefusedError, walletTroubleOf, type WalletTrouble } from "./walletTrouble";
 
 /** Who pays for a call: the operator's house key, or one user's AnyAPI wallet. */
 export type Funding = "house" | `wallet:${string}`;
@@ -129,8 +130,24 @@ export async function walletConnection(userId: string) {
 }
 
 /**
- * Which tier a user is on, which is only whether a wallet is connected. It
- * asks for that and nothing else, so the tokens never leave the database for
+ * How long a wallet that refused is left alone. A free scan runs once a day at
+ * a fixed hour, so an hour short of a day gives each day's scan one try, which
+ * costs nothing while the wallet still refuses.
+ */
+export const WALLET_RETRY_MS = 23 * 60 * 60 * 1000;
+
+/** A wallet that jobs spend from: one that pays, or one that refused long enough ago to be tried again. */
+export function walletInUse(now = new Date()) {
+  return or(
+    isNull(walletConnections.troubleAt),
+    lt(walletConnections.troubleAt, new Date(now.getTime() - WALLET_RETRY_MS)),
+  );
+}
+
+/**
+ * Which tier a user is on, which is only whether they have a wallet in use:
+ * while it refuses to pay they are on the free plan, like anyone without one.
+ * It asks for that and nothing else, so the tokens never leave the database for
  * a question that does not need them. It lives here rather than in tier.ts
  * because settings needs it too, and tier.ts already imports settings.
  */
@@ -138,9 +155,43 @@ export async function tierNameFor(userId: string): Promise<TierName> {
   const rows = await db()
     .select({ one: sql`1` })
     .from(walletConnections)
-    .where(eq(walletConnections.userId, userId))
+    .where(and(eq(walletConnections.userId, userId), walletInUse()))
     .limit(1);
   return rows.length > 0 ? "connected" : "free";
+}
+
+/** Why this user's wallet does not pay, for the screens that say so; null while it does. */
+export async function walletTroubleFor(userId: string): Promise<{ trouble: WalletTrouble; since: Date } | null> {
+  const [row] = await db()
+    .select({ trouble: walletConnections.trouble, since: walletConnections.troubleAt })
+    .from(walletConnections)
+    .where(eq(walletConnections.userId, userId));
+  return row?.trouble && row.since ? { trouble: row.trouble, since: row.since } : null;
+}
+
+async function setTrouble(userId: string, trouble: WalletTrouble | null): Promise<void> {
+  await db()
+    .update(walletConnections)
+    .set({ trouble, troubleAt: trouble ? new Date() : null })
+    .where(eq(walletConnections.userId, userId));
+}
+
+/**
+ * Runs one piece of work on a user's wallet. A refusal to pay is written down
+ * and thrown as WalletRefusedError, whatever shape it came in; anything else
+ * that fails is thrown as it was.
+ */
+async function onWallet<T>(userId: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    const trouble = walletTroubleOf(error);
+    if (!trouble) {
+      throw error;
+    }
+    await setTrouble(userId, trouble);
+    throw new WalletRefusedError(trouble);
+  }
 }
 
 type WalletRow = typeof walletConnections.$inferSelect;
@@ -159,11 +210,8 @@ function freshAccessToken(row: WalletRow, key: string): string | null {
  * find the access token expired must therefore not both refresh: the row is
  * locked for the exchange, and whoever waited reads what the first one stored.
  */
-async function walletAccessToken(userId: string): Promise<string | null> {
-  const row = await walletConnection(userId);
-  if (!row) {
-    return null;
-  }
+async function walletAccessToken(row: WalletRow): Promise<string | null> {
+  const { userId } = row;
   const key = config().APP_ENCRYPTION_KEY;
   const held = freshAccessToken(row, key);
   if (held) {
@@ -208,6 +256,8 @@ export async function saveWalletTokens(
     accessToken: encryptSecret(tokens.access_token, key),
     accessTokenExpiresAt: new Date(Date.now() + tokens.expires_in * 1000),
     scope: tokens.scope,
+    trouble: null,
+    troubleAt: null,
     connectedAt: new Date(),
   };
   await db()
@@ -216,23 +266,90 @@ export async function saveWalletTokens(
     .onConflictDoUpdate({ target: walletConnections.userId, set: values });
 }
 
+/** A client on this wallet. Its first answer after a refusal says the wallet pays again. */
+async function walletClient(row: WalletRow): Promise<FundedClient | null> {
+  const { userId } = row;
+  const token = await onWallet(userId, () => walletAccessToken(row));
+  if (!token) {
+    return null;
+  }
+  const { client, call } = clientCapturingRequestId(token, config().ANYAPI_BASE_URL);
+  let troubled = row.trouble !== null;
+  return {
+    client,
+    funding: `wallet:${userId}`,
+    call: (fn) =>
+      onWallet(userId, async () => {
+        const answered = await call(fn);
+        if (troubled) {
+          troubled = false;
+          await setTrouble(userId, null);
+        }
+        return answered;
+      }),
+  };
+}
+
 /**
- * An SDK client for this user: their wallet when connected, the house key
+ * An SDK client for this user: their wallet when one is in use, the house key
  * otherwise. `funding` is what a scan writes into search_runs.funded_by.
  */
 export async function clientForUser(userId: string): Promise<FundedClient> {
-  const { ANYAPI_BASE_URL, ANYAPI_HOUSE_API_KEY } = config();
-  const walletToken = await walletAccessToken(userId);
-  if (walletToken) {
-    return {
-      ...clientCapturingRequestId(walletToken, ANYAPI_BASE_URL),
-      funding: `wallet:${userId}`,
-    };
+  const [inUse] = await db()
+    .select()
+    .from(walletConnections)
+    .where(and(eq(walletConnections.userId, userId), walletInUse()));
+  const wallet = inUse ? await walletClient(inUse) : null;
+  if (wallet) {
+    return wallet;
   }
-  if (!ANYAPI_HOUSE_API_KEY) {
-    throw new Error("No wallet connected and ANYAPI_HOUSE_API_KEY is not set");
+  if (!config().ANYAPI_HOUSE_API_KEY) {
+    // A self-hosted instance may have no free plan to fall back on.
+    const held = await walletTroubleFor(userId);
+    throw new Error(
+      held ? troubleSentence(held.trouble) : "No wallet connected and ANYAPI_HOUSE_API_KEY is not set",
+    );
   }
   return houseClient();
+}
+
+/**
+ * One paid read outside a job: on the user's wallet, and on the free plan when
+ * the wallet refuses. A job gets the same from the queue (see runClaimedJob).
+ */
+export async function withClientForUser<T>(
+  userId: string,
+  read: (funded: FundedClient) => Promise<T>,
+): Promise<T> {
+  try {
+    return await read(await clientForUser(userId));
+  } catch (error) {
+    if (!(error instanceof WalletRefusedError)) {
+      throw error;
+    }
+    return read(await clientForUser(userId));
+  }
+}
+
+/** Less than this does not pay for one scan, so the wallet still counts as empty. */
+const ONE_SCAN_USD = 0.01;
+
+/**
+ * Asks AnyAPI, for free, whether a wallet that ran empty has money again, so a
+ * person who just added some does not wait for tomorrow's scan to find out.
+ */
+export async function walletHasMoneyAgain(userId: string): Promise<boolean> {
+  const row = await walletConnection(userId);
+  const wallet = row ? await walletClient(row) : null;
+  if (!wallet) {
+    return false;
+  }
+  const { usd } = await onWallet(userId, () => wallet.client.balance());
+  if (usd < ONE_SCAN_USD) {
+    return false;
+  }
+  await setTrouble(userId, null);
+  return true;
 }
 
 /** The house key's client, for work we owe a user rather than work they asked for. */

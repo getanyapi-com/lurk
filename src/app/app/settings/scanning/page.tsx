@@ -32,7 +32,7 @@ export default async function ScanningSettingsPage({ searchParams }: ScanningSet
         How often lurk looks on Reddit for new leads, and which threads it pays to read the replies of, for all your
         projects. With a wallet, Reddit data is billed to your AnyAPI balance; lurk still pays for the model.
       </p>
-      <WalletPanel connectedAt={connection?.connectedAt ?? null} selfHosted={config().SELF_HOSTED} scope="reddit" />
+      <WalletPanel connection={connection} selfHosted={config().SELF_HOSTED} scope="reddit" />
       <ScanSettingsForm
         settings={resolved.settings}
         editable={[...resolved.editable]}

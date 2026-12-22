@@ -1,6 +1,7 @@
 import { Bell, KeyRound } from "lucide-react";
 import { SettingsLinkCard } from "@/components/SettingsLinkCard";
 import { SettingsTabs } from "@/components/settings/SettingsTabs";
+import { WalletNotice } from "@/components/wallet/WalletNotice";
 import { WalletPanel } from "@/components/WalletPanel";
 import { requireLocalUser } from "@/lib/auth";
 import { walletConnection } from "@/lib/anyapi";
@@ -21,8 +22,9 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
         Settings
       </h1>
       <SettingsTabs active="general" showX={xEnabledFor(user.id)} project={project} />
+      <WalletNotice userId={user.id} />
       <WalletPanel
-        connectedAt={connection?.connectedAt ?? null}
+        connection={connection}
         selfHosted={config().SELF_HOSTED}
       />
       <SettingsLinkCard

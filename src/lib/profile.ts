@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
 import { projectCompetitors, projects } from "@/db/schema";
-import { clientForUser } from "./anyapi";
+import { withClientForUser, type FundedClient } from "./anyapi";
 import { competitorHost } from "./competitors/host";
 import { generateStructured } from "./llm";
 import { BRIEF_INSTRUCTIONS, briefSchema, storedBrief, type ProductBrief } from "./brief";
@@ -157,8 +157,11 @@ export function platformPhrasings(platforms: string[], sellsPlatformData: boolea
  * Reads the product page. It buys no shared run, so it counts against the house
  * cap through the same seam every Reddit fetch uses, and is refused by it.
  */
-async function scrapeProduct(projectId: string, userId: string, url: string) {
-  const funded = await clientForUser(userId);
+function scrapeProduct(projectId: string, userId: string, url: string) {
+  return withClientForUser(userId, (funded) => scrapeWith(funded, projectId, url));
+}
+
+async function scrapeWith(funded: FundedClient, projectId: string, url: string) {
   if (funded.funding === "house") {
     await assertHouseDataUnderCap();
   }

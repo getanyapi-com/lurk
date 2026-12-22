@@ -1,6 +1,6 @@
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { jobs } from "@/db/schema";
+import { jobs, projects } from "@/db/schema";
 
 export type JobRow = typeof jobs.$inferSelect;
 
@@ -50,6 +50,18 @@ export async function enqueueOnce(
     .limit(1);
   if (waiting.length === 0) {
     await db().insert(jobs).values({ kind, projectId, runAt });
+  }
+}
+
+/** Queues a scan of every project a user has, due now: their wallet has just started to pay. */
+export async function scanProjectsNow(userId: string): Promise<void> {
+  // One still being set up books its first scan itself, once it has something to search for.
+  const rows = await db()
+    .select({ id: projects.id })
+    .from(projects)
+    .where(and(eq(projects.userId, userId), isNotNull(projects.discoveredAt)));
+  for (const row of rows) {
+    await enqueueJob("scan", row.id);
   }
 }
 
