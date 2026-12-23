@@ -191,15 +191,6 @@ describeDb("a connected wallet that refuses to pay", () => {
       expect(await stored()).toMatchObject({ startedAt: null, finishedAt: null });
       expect((await stored()).error).toContain("Your AnyAPI wallet is empty");
       expect((await stored()).runAt.getTime()).toBeLessThanOrEqual(Date.now());
-
-      // Refused again after the house has paid for this project today: it waits for the free plan's next day.
-      await db()
-        .insert(schema.usageLedger)
-        .values({ projectId: project.id, sku: "reddit.search", costUsd: "0.0003", fundedBy: "house" });
-      await refusedDaysAgo(user.id, 1);
-      await db().update(schema.jobs).set({ startedAt: job.startedAt }).where(eq(schema.jobs.id, job.id));
-      await runClaimedJob(job);
-      expect((await stored()).runAt.getTime()).toBeGreaterThan(Date.now());
     } finally {
       JOB_HANDLERS.competitor_scan = original;
     }
@@ -216,6 +207,76 @@ describeDb("a connected wallet that refuses to pay", () => {
       await db().delete(schema.users).where(eq(schema.users.id, user.id));
     }
     // The job registry loads the whole app, which takes seconds on a busy machine.
+  }, 30_000);
+
+  it("costs each project one free scan a day, however often and whenever it is tried", async () => {
+    const { JOB_HANDLERS } = await import("@/jobs/registry");
+    const { runClaimedJob } = await import("@/jobs/runner");
+    vi.stubEnv("SELF_HOSTED", "false");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime("2026-12-21T08:00:00Z");
+    const month = 30 * 24 * 3600;
+    const user = await owner(month);
+    const theirs = [await makeProject(user.id, { name: "One" }), await makeProject(user.id, { name: "Two" })];
+    const freeScans = new Map(theirs.map((project) => [project.id, [] as string[]]));
+    answer = refusal("insufficient_balance");
+    const original = JOB_HANDLERS.scan;
+    JOB_HANDLERS.scan = async ({ projectId }) => {
+      if ((await anyapi.clientForUser(user.id)).funding !== "house") {
+        await search(user.id);
+      }
+      const at = new Date();
+      await db()
+        .insert(schema.usageLedger)
+        .values({ projectId: String(projectId), sku: "reddit.search", costUsd: "0.0003", fundedBy: "house", at });
+      freeScans.get(String(projectId))?.push(at.toISOString().slice(0, 10));
+    };
+    /** Both scans fall due at once and run as the queue runs them, again for as long as they are due. Says when each runs next. */
+    const dueAt = async (time: string) => {
+      vi.setSystemTime(time);
+      const next: string[] = [];
+      for (const { id: projectId } of theirs) {
+        const now = new Date();
+        let [job] = await db().insert(schema.jobs).values({ kind: "scan", projectId, runAt: now, startedAt: now }).returning();
+        const mine = eq(schema.jobs.id, job.id);
+        for (let turn = 0; turn < 3 && !job.finishedAt && job.runAt <= now; turn += 1) {
+          [job] = await db().update(schema.jobs).set({ startedAt: now }).where(mine).returning();
+          await runClaimedJob(job);
+          [job] = await db().select().from(schema.jobs).where(mine);
+        }
+        next.push(job.finishedAt ? "ran" : job.runAt.toISOString());
+      }
+      return next;
+    };
+    const connectAgain = () =>
+      anyapi.saveWalletTokens(user.id, {
+        access_token: "again",
+        refresh_token: "again",
+        expires_in: month,
+        scope: "run balance:read",
+      });
+    const tomorrow = "2026-12-23T09:00:00.000Z";
+    try {
+      expect(await dueAt("2026-12-21T09:00:02Z")).toEqual(["ran", "ran"]);
+      // The wallet's one try a day falls on the daily scan, less than 24 hours after yesterday's.
+      expect(await dueAt("2026-12-22T09:00:01Z")).toEqual(["ran", "ran"]);
+      // Connected again twice in a row, still empty: today's scans have been.
+      await connectAgain();
+      expect(await dueAt("2026-12-22T15:00:00Z")).toEqual([tomorrow, tomorrow]);
+      await connectAgain();
+      expect(await dueAt("2026-12-22T15:00:01Z")).toEqual([tomorrow, tomorrow]);
+      // Connected again before the daily hour: that scan is the day's.
+      await connectAgain();
+      expect(await dueAt("2026-12-23T02:00:00Z")).toEqual(["ran", "ran"]);
+      await dueAt("2026-12-23T09:00:01Z");
+
+      const days = ["2026-12-21", "2026-12-22", "2026-12-23"];
+      expect([...freeScans.values()]).toEqual([days, days]);
+    } finally {
+      JOB_HANDLERS.scan = original;
+      vi.useRealTimers();
+      await db().delete(schema.users).where(eq(schema.users.id, user.id));
+    }
   }, 30_000);
 
   it("is tried again by one job, while its owner's others wait for the answer", async () => {
