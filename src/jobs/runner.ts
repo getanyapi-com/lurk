@@ -1,9 +1,10 @@
 import { and, asc, eq, gte, inArray, isNull, lt, lte, notInArray, or, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { jobs, usageLedger } from "@/db/schema";
+import { jobs, projects, walletConnections } from "@/db/schema";
 import { walletInUse } from "@/lib/anyapi";
 import { config } from "@/lib/config";
-import { WalletRefusedError } from "@/lib/walletTrouble";
+import { utcDayStart } from "@/lib/time";
+import { troubleSentence, WalletRefusedError } from "@/lib/walletTrouble";
 import { enqueueOnce } from "./enqueue";
 import { HEARTBEAT_MS, LEASE_MS } from "./lease";
 import { handlerFor, nextRunAt, type Job } from "./registry";
@@ -317,27 +318,27 @@ async function release(
 }
 
 /**
- * When the free plan runs a job a wallet refused: now, unless the house has
- * already paid for this project today. Then it is the kind's own next time, so
- * a wallet connected again and again does not buy a free scan each time.
+ * Why a scan has to wait: the project has had today's, and its owner is on the
+ * free plan only because their wallet refuses to pay. Connecting a wallet makes
+ * every project's scan due at once, so without this an empty one would buy a
+ * free scan of each project every time it is connected.
  */
-async function freeTurn(job: Job): Promise<Date> {
-  const now = new Date();
-  if (!job.projectId || !ATTENDED_KINDS.includes(job.kind)) {
-    return now;
+async function scannedToday(job: Job): Promise<string | null> {
+  if (job.kind !== "scan" || !job.projectId || config().SELF_HOSTED) {
+    return null;
   }
-  const [paid] = await db()
-    .select({ id: usageLedger.id })
-    .from(usageLedger)
-    .where(
-      and(
-        eq(usageLedger.projectId, job.projectId),
-        eq(usageLedger.fundedBy, "house"),
-        gte(usageLedger.at, new Date(now.getTime() - ATTENDED_FOR_MS)),
-      ),
+  const now = new Date();
+  const [held] = await db()
+    .select({ trouble: walletConnections.trouble })
+    .from(projects)
+    .innerJoin(walletConnections, eq(walletConnections.userId, projects.userId))
+    .innerJoin(
+      jobs,
+      and(eq(jobs.projectId, projects.id), eq(jobs.kind, "scan"), gte(jobs.finishedAt, utcDayStart(now))),
     )
+    .where(and(eq(projects.id, job.projectId), sql`not ${walletInUse(now)}`))
     .limit(1);
-  return paid ? ((await nextRunAt(job)) ?? now) : now;
+  return held?.trouble ? troubleSentence(held.trouble) : null;
 }
 
 /**
@@ -365,6 +366,11 @@ export async function runClaimedJob(job: Job): Promise<void> {
     if (!handler) {
       throw new Error(`No handler registered for job kind ${job.kind}`);
     }
+    const hadToday = await scannedToday(job);
+    if (hadToday) {
+      await release(job, lease, hadToday, (await nextRunAt(job)) ?? undefined);
+      return;
+    }
     await handler(job);
     await finish(job, lease, null);
   } catch (error) {
@@ -375,10 +381,10 @@ export async function runClaimedJob(job: Job): Promise<void> {
       return;
     }
     // The refusal is on record, so the owner is on the free plan from here: the
-    // same job waits its turn there, and the queue decides whether that plan
-    // runs it or holds it until somebody visits.
+    // same job goes back to the queue, which runs it on that plan or holds it
+    // until somebody visits.
     if (error instanceof WalletRefusedError) {
-      await release(job, lease, reasonFor(error), await freeTurn(job));
+      await release(job, lease, reasonFor(error), new Date());
       return;
     }
     if (await finish(job, lease, reasonFor(error))) {
