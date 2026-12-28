@@ -359,18 +359,23 @@ export async function withClientForUser<T>(
 const ONE_SCAN_USD = 0.01;
 
 /**
- * Asks AnyAPI, for free, whether a wallet that ran empty has money again, so a
- * person who just added some does not wait for tomorrow's scan to find out.
+ * Asks AnyAPI, for free, whether a wallet that refused takes lurk's calls and
+ * has money, so a person who just put it right does not wait for tomorrow's
+ * scan to find out, and is not mailed about trouble that is over.
  */
 export async function walletHasMoneyAgain(userId: string): Promise<boolean> {
   const row = await walletConnection(userId);
-  // A balance says nothing about a limit that is used up or a connection that ended.
-  const wallet = row?.trouble === "balance" ? await walletClient(row) : null;
+  // A balance says nothing about a limit that is used up.
+  const wallet = row?.trouble && row.trouble !== "limit" ? await walletClient(row) : null;
   if (!row || !wallet) {
     return false;
   }
   const { usd } = await onWallet(row, () => wallet.client.balance());
   if (usd < ONE_SCAN_USD) {
+    if (row.trouble !== "balance") {
+      // The connection works after all, and what it reaches is an empty wallet.
+      await setTrouble(row, "balance");
+    }
     return false;
   }
   await setTrouble(row, null);

@@ -4,6 +4,7 @@ import { jobs, projects } from "@/db/schema";
 import { alertInvitesOn } from "@/lib/alerts/config";
 import { sendAlertInvites } from "@/lib/alerts/invite";
 import { CADENCE_MS } from "@/lib/alerts/select";
+import { sendWalletNotices } from "@/lib/alerts/walletNotice";
 import { runDiscoveryRefresh } from "@/lib/discovery/refresh";
 import { runInitialDiscovery } from "@/lib/discovery/initial";
 import { briefFromPage, writeBrief } from "@/lib/brief";
@@ -122,10 +123,15 @@ export const JOB_HANDLERS: Record<string, JobHandler> = {
     await sendAlertInvites();
     await enqueueOnce("alert_invites", new Date(Date.now() + CADENCE_MS.hourly));
   },
-  /** Books tomorrow's pass whether or not this one worked, so one failed mail does not end the check. */
+  /**
+   * Tells whoever runs the instance when most scans fail, and each person whose
+   * wallet refuses why. Books tomorrow's pass whether or not this one worked,
+   * so one failed mail does not end the check.
+   */
   daily_check: async () => {
     try {
       await runDailyCheck();
+      await sendWalletNotices();
     } finally {
       await enqueueOnce("daily_check", new Date(Date.now() + DAY_MS));
     }
